@@ -1255,5 +1255,70 @@ Field tidak ditemukan = null.` }
     }
   }
 
-  return res.status(400).json({ error: 'Invalid action. Use: send | extract_topup | notify_topup | approve_topup | confirm_selow | notify_finance_done | notify_kartu_request | notify_kartu_info | notify_akun_pro_request | notify_akun_pro_info | chat_message' });
+  // ── ACTION: send_ringkasan — BotWA VPS kirim ringkasan harian ke advertiser ──
+  if (action === 'send_ringkasan') {
+    const { advertiser: advName, message: msg, batch, secret } = req.body;
+    if (secret !== (process.env.RINGKASAN_SECRET || 'ringkasan2026')) {
+      return res.status(401).json({ error: 'Invalid secret' });
+    }
+
+    // Get Fonnte token
+    const { data: adminCfg } = await sb.from('app_config')
+      .select('fonnte_token').not('fonnte_token', 'is', null).neq('fonnte_token', '').limit(1).maybeSingle();
+    const fonnteToken = adminCfg?.fonnte_token || process.env.FONNTE_TOKEN;
+    if (!fonnteToken) return res.json({ ok: false, error: 'Fonnte token belum dikonfigurasi' });
+
+    // Preload profiles for matching
+    const { data: profiles } = await sb.from('profiles')
+      .select('id, name, wa_number')
+      .in('role', ['advertiser', 'admin', 'superadmin'])
+      .eq('status', 'active');
+    const profileMap = {};
+    for (const p of (profiles || [])) {
+      if (p.name) profileMap[p.name.toLowerCase().trim()] = p;
+    }
+
+    // Resolve advertiser name → WA number
+    async function resolveAdvWa(name) {
+      const key = (name || '').toLowerCase().trim();
+      const profile = profileMap[key];
+      if (!profile) return null;
+      const { data: cfg } = await sb.from('app_config').select('wa_target').eq('user_id', profile.id).maybeSingle();
+      return cfg?.wa_target || profile.wa_number || null;
+    }
+
+    // Process batch or single
+    const items = batch || [{ advertiser: advName, message: msg }];
+    const results = [];
+
+    for (const item of items) {
+      if (!item.advertiser || !item.message) {
+        results.push({ advertiser: item.advertiser, ok: false, error: 'Missing data' });
+        continue;
+      }
+      const waNumber = await resolveAdvWa(item.advertiser);
+      if (!waNumber) {
+        results.push({ advertiser: item.advertiser, ok: false, error: `"${item.advertiser}" tidak ditemukan` });
+        continue;
+      }
+      try {
+        const target = formatWaTarget(waNumber);
+        const r = await fetch('https://api.fonnte.com/send', {
+          method: 'POST',
+          headers: { 'Authorization': fonnteToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target, message: item.message, countryCode: '62' }),
+        });
+        const d = await r.json();
+        results.push({ advertiser: item.advertiser, ok: d.status !== false, target });
+      } catch (e) {
+        results.push({ advertiser: item.advertiser, ok: false, error: e.message });
+      }
+    }
+
+    const sentCount = results.filter(r => r.ok).length;
+    console.log(`[send_ringkasan] ${sentCount}/${results.length} sent`);
+    return res.json({ ok: true, sent: sentCount, total: results.length, results });
+  }
+
+  return res.status(400).json({ error: 'Invalid action' });
 }
