@@ -1255,6 +1255,98 @@ Field tidak ditemukan = null.` }
     }
   }
 
+  // ── notify_riset_produk_request: notif WA ke admin saat advertiser request riset produk ──
+  if (action === 'notify_riset_produk_request') {
+    const { user_name, nama_produk, alasan, estimasi_budget } = body;
+
+    const { data: cfgWithToken } = await sb.from('app_config')
+      .select('fonnte_token').not('fonnte_token', 'is', null).neq('fonnte_token', '').limit(1).maybeSingle();
+    const fonnteToken = cfgWithToken?.fonnte_token || process.env.FONNTE_TOKEN;
+    if (!fonnteToken) return res.json({ ok: false, warn: 'No fonnte token' });
+
+    const { data: admins } = await sb.from('profiles')
+      .select('id').in('role', ['admin', 'superadmin']);
+    if (!admins?.length) return res.json({ ok: false, warn: 'No admin' });
+
+    const { data: waCfgs } = await sb.from('app_config')
+      .select('user_id, wa_target').in('user_id', admins.map(a => a.id));
+    const targets = (waCfgs || []).filter(c => c.wa_target).map(c => formatWaTarget(c.wa_target));
+    if (!targets.length) return res.json({ ok: false, warn: 'No admin WA' });
+
+    const budgetLine = estimasi_budget ? `💰 Estimasi budget: Rp ${parseInt(estimasi_budget).toLocaleString('id-ID')}/hari` : '';
+    const pesan = [
+      `🔬 *Request Riset Produk Baru*`,
+      ``,
+      `👤 *${user_name}*`,
+      `📦 Produk: *${nama_produk}*`,
+      budgetLine,
+      `📝 ${alasan}`,
+      ``,
+      `Cek di Adv Adsy → Top Up → Riset Produk`,
+      `_${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })}_`
+    ].filter(l => l).join('\n');
+
+    const results = await Promise.all(targets.map(target =>
+      fetch('https://api.fonnte.com/send', {
+        method: 'POST',
+        headers: { 'Authorization': fonnteToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, message: pesan })
+      }).then(r => r.json()).catch(() => ({ ok: false }))
+    ));
+
+    return res.json({ ok: results.some(r => r.ok || r.status !== false) });
+  }
+
+  // ── notify_riset_produk_info: notif WA ke advertiser saat admin approve/tolak riset produk ──
+  if (action === 'notify_riset_produk_info') {
+    const { user_id, user_name, nama_produk, status, budget, catatan } = body;
+
+    const { data: userCfg } = await sb.from('app_config').select('wa_target').eq('user_id', user_id).single();
+    const { data: adminCfg } = await sb.from('app_config').select('fonnte_token').not('fonnte_token', 'is', null).limit(1).maybeSingle();
+    const fonnteToken = adminCfg?.fonnte_token || process.env.FONNTE_TOKEN;
+    const noWa = userCfg?.wa_target;
+    if (!fonnteToken || !noWa) return res.json({ ok: false, warn: 'Fonnte token atau nomor WA advertiser tidak ditemukan' });
+
+    const target = formatWaTarget(noWa);
+    const pesan = status === 'ditolak'
+      ? [
+          `⚠️ *Request Riset Produk Tidak Disetujui*`,
+          ``,
+          `Halo *${user_name}*,`,
+          `Mohon maaf, request riset produk *${nama_produk}* belum bisa kami proses saat ini.`,
+          ``,
+          `📝 Alasan: ${catatan}`,
+          ``,
+          `Silakan hubungi admin jika ada pertanyaan.`,
+          `_${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })}_`
+        ].join('\n')
+      : [
+          `✅ *Riset Produk Disetujui!*`,
+          ``,
+          `Halo *${user_name}*,`,
+          `Request riset produk *${nama_produk}* sudah disetujui!`,
+          ``,
+          budget ? `💰 *Budget disiapkan:* Rp ${parseInt(budget).toLocaleString('id-ID')}/hari` : '',
+          catatan ? `📝 *Catatan:* ${catatan}` : '',
+          ``,
+          `Cek detail di menu Top Up → Riset Produk.`,
+          `Semoga risetnya lancar dan menghasilkan! 🚀`,
+          `_${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })}_`
+        ].filter(l => l !== undefined && l !== '').join('\n');
+
+    try {
+      const r2 = await fetch('https://api.fonnte.com/send', {
+        method: 'POST',
+        headers: { 'Authorization': fonnteToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, message: pesan })
+      });
+      const d = await r2.json();
+      return res.json({ ok: d.status !== false });
+    } catch (e) {
+      return res.json({ ok: false, warn: e.message });
+    }
+  }
+
   // ── ACTION: send_ringkasan — BotWA VPS kirim ringkasan harian ke advertiser ──
   if (action === 'send_ringkasan') {
     const { advertiser: advName, message: msg, batch, secret } = req.body;
@@ -1296,7 +1388,8 @@ Field tidak ditemukan = null.` }
         results.push({ advertiser: item.advertiser, ok: false, error: 'Missing data' });
         continue;
       }
-      const waNumber = await resolveAdvWa(item.advertiser);
+      // Support direct target (bypass resolve) atau resolve dari nama advertiser
+      const waNumber = item.target || await resolveAdvWa(item.advertiser);
       if (!waNumber) {
         results.push({ advertiser: item.advertiser, ok: false, error: `"${item.advertiser}" tidak ditemukan` });
         continue;
