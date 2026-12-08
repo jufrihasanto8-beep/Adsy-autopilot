@@ -1308,7 +1308,7 @@ Field tidak ditemukan = null.` }
     if (!fonnteToken || !noWa) return res.json({ ok: false, warn: 'Fonnte token atau nomor WA advertiser tidak ditemukan' });
 
     const target = formatWaTarget(noWa);
-    const pesan = status === 'ditolak'
+    const pesanAdvertiser = status === 'ditolak'
       ? [
           `⚠️ *Request Riset Produk Tidak Disetujui*`,
           ``,
@@ -1334,14 +1334,42 @@ Field tidak ditemukan = null.` }
           `_${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })}_`
         ].filter(l => l !== undefined && l !== '').join('\n');
 
-    try {
-      const r2 = await fetch('https://api.fonnte.com/send', {
+    // Kirim ke advertiser + leader/SL CS (kalau approve) secara parallel
+    const waJobs = [
+      fetch('https://api.fonnte.com/send', {
         method: 'POST',
         headers: { 'Authorization': fonnteToken, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target, message: pesan })
-      });
-      const d = await r2.json();
-      return res.json({ ok: d.status !== false });
+        body: JSON.stringify({ target, message: pesanAdvertiser })
+      }).then(r => r.json()).catch(() => ({ ok: false }))
+    ];
+
+    // Kalau disetujui, kirim juga ke Leader Adv & SL CS
+    if (status === 'disetujui') {
+      const LEADER_SL_TARGET = formatWaTarget('089699652681');
+      const pesanLeader = [
+        `🔬 *Riset Produk Baru — Siap Diproses*`,
+        ``,
+        `Advertiser *${user_name}* sudah di-ACC untuk riset produk:`,
+        `📦 Produk: *${nama_produk}*`,
+        budget ? `💰 Budget: Rp ${parseInt(budget).toLocaleString('id-ID')}/hari` : '',
+        catatan ? `📝 Catatan: ${catatan}` : '',
+        ``,
+        `Mohon Leader Adv & SL CS mempersiapkan operasional (CS AI, dll).`,
+        `_${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })}_`
+      ].filter(l => l !== undefined && l !== '').join('\n');
+
+      waJobs.push(
+        fetch('https://api.fonnte.com/send', {
+          method: 'POST',
+          headers: { 'Authorization': fonnteToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: LEADER_SL_TARGET, message: pesanLeader })
+        }).then(r => r.json()).catch(() => ({ ok: false }))
+      );
+    }
+
+    try {
+      const results = await Promise.all(waJobs);
+      return res.json({ ok: results.some(r => r.ok || r.status !== false) });
     } catch (e) {
       return res.json({ ok: false, warn: e.message });
     }
