@@ -587,16 +587,27 @@
               </select>
             </div>
             <div class="form-group">
-              <label class="form-label">Link / Referensi Produk</label>
-              <input type="text" id="rp-link" class="form-input" placeholder="Link Shopee, TikTok Shop, website, dll (opsional)" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">Alasan / Target Riset <span>*</span></label>
+              <label class="form-label">Alasan Riset Produk <span>*</span></label>
               <textarea id="rp-alasan" class="form-input" rows="3" placeholder="Contoh: Produk baru mau test pasar, target CPA di bawah 50rb, audience ibu-ibu 25-45 tahun..." style="resize:vertical;"></textarea>
             </div>
             <div class="form-group">
-              <label class="form-label">Estimasi Budget Harian</label>
-              <input type="text" id="rp-budget" class="form-input" inputmode="numeric" placeholder="Contoh: 100.000 (opsional)" />
+              <label class="form-label">Strategi dengan Budget 3 Juta <span>*</span></label>
+              <textarea id="rp-strategi" class="form-input" rows="3" placeholder="Contoh: Split test 3 angle konten, budget 50rb/hari per adset, evaluasi hari ke-3, scale winner ke Phase 2..." style="resize:vertical;"></textarea>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Keyakinan Winning <span>*</span></label>
+              <div style="display:flex;align-items:center;gap:12px;">
+                <input type="range" id="rp-yakin" min="1" max="100" value="50" style="flex:1;accent-color:var(--primary);" oninput="document.getElementById('rp-yakin-val').textContent=this.value+'%'" />
+                <span id="rp-yakin-val" style="font-size:18px;font-weight:700;color:var(--primary);min-width:48px;text-align:center;">50%</span>
+              </div>
+              <div style="font-size:11px;color:var(--text-sub);margin-top:4px;">Seberapa yakin produk ini bisa winning? (1% = coba-coba, 100% = sangat yakin)</div>
+            </div>
+            <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:14px 16px;margin-bottom:16px;">
+              <div style="font-size:13px;font-weight:700;color:#1e40af;margin-bottom:8px;">📋 Ketentuan Riset Produk</div>
+              <div style="font-size:12.5px;color:#1e3a5f;line-height:1.7;">
+                <div>💰 Total budget riset: <strong>Rp 3.000.000</strong> per produk</div>
+                <div>📊 CAQ maksimal: <strong>53%</strong></div>
+              </div>
             </div>
             <div id="rp-err" style="font-size:12px;color:var(--danger);display:none;margin-bottom:8px;"></div>
             <button class="btn btn-primary" id="rp-submit" onclick="submitRisetProduk()" style="width:100%;">
@@ -3310,15 +3321,6 @@
     });
   }
 
-  // Format budget input
-  const rpBudgetEl = document.getElementById('rp-budget');
-  if (rpBudgetEl) {
-    rpBudgetEl.addEventListener('input', function() {
-      const raw = this.value.replace(/\D/g, '');
-      this.value = raw ? parseInt(raw).toLocaleString('id-ID') : '';
-    });
-  }
-
   function parseBudgetVal(str) {
     if (!str) return null;
     return parseInt(String(str).replace(/\./g, '').replace(/\D/g, '')) || null;
@@ -3326,15 +3328,15 @@
 
   window.submitRisetProduk = async function() {
     const nama = document.getElementById('rp-nama').value.trim();
-    const link = document.getElementById('rp-link').value.trim();
     const alasan = document.getElementById('rp-alasan').value.trim();
-    const budgetRaw = document.getElementById('rp-budget').value.trim();
-    const budget = parseBudgetVal(budgetRaw);
+    const strategi = document.getElementById('rp-strategi').value.trim();
+    const yakin = parseInt(document.getElementById('rp-yakin').value) || 50;
     const errEl = document.getElementById('rp-err');
     errEl.style.display = 'none';
 
-    if (!nama) { errEl.textContent = 'Nama produk wajib diisi.'; errEl.style.display = 'block'; return; }
-    if (!alasan) { errEl.textContent = 'Alasan / target riset wajib diisi.'; errEl.style.display = 'block'; return; }
+    if (!nama) { errEl.textContent = 'Produk wajib dipilih.'; errEl.style.display = 'block'; return; }
+    if (!alasan) { errEl.textContent = 'Alasan riset wajib diisi.'; errEl.style.display = 'block'; return; }
+    if (!strategi) { errEl.textContent = 'Strategi wajib diisi.'; errEl.style.display = 'block'; return; }
 
     const btn = document.getElementById('rp-submit');
     btn.disabled = true; btn.textContent = 'Mengirim...';
@@ -3345,9 +3347,9 @@
         user_id: user.id,
         user_name: currentProfile?.name || user.email,
         nama_produk: nama,
-        link_referensi: link || null,
         alasan,
-        estimasi_budget: budget,
+        strategi,
+        keyakinan_winning: yakin,
         status: 'pending'
       }).select().single();
       if (error) throw new Error(error.message);
@@ -3356,14 +3358,15 @@
       await fetch('/api/notify-wa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'notify_riset_produk_request', user_name: data.user_name, nama_produk: nama, alasan, estimasi_budget: budget })
+        body: JSON.stringify({ action: 'notify_riset_produk_request', user_name: data.user_name, nama_produk: nama, alasan, strategi, keyakinan_winning: yakin })
       }).catch(() => {});
 
       showToast('Request riset produk berhasil dikirim!', 'success');
       document.getElementById('rp-nama').value = '';
-      document.getElementById('rp-link').value = '';
       document.getElementById('rp-alasan').value = '';
-      document.getElementById('rp-budget').value = '';
+      document.getElementById('rp-strategi').value = '';
+      document.getElementById('rp-yakin').value = 50;
+      document.getElementById('rp-yakin-val').textContent = '50%';
       loadRisetProdukList();
     } catch (e) {
       errEl.textContent = 'Error: ' + e.message;
@@ -3407,12 +3410,12 @@
       const tgl = new Date(r.created_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
       const namaEnc = encodeURIComponent(r.nama_produk || '');
       const alasanEnc = encodeURIComponent(r.alasan || '');
-      const linkEnc = encodeURIComponent(r.link_referensi || '');
       const userNameEnc = encodeURIComponent(r.user_name || '');
 
+      const yakinColor = r.keyakinan_winning >= 70 ? '#065f46' : r.keyakinan_winning >= 40 ? '#92400e' : '#991b1b';
+      const yakinBg = r.keyakinan_winning >= 70 ? '#d1fae5' : r.keyakinan_winning >= 40 ? '#fef3c7' : '#fee2e2';
       let chips = `<span class="chip">🔬 ${r.nama_produk}</span>`;
-      if (r.estimasi_budget) chips += `<span class="chip">💰 Rp ${parseInt(r.estimasi_budget).toLocaleString('id-ID')}</span>`;
-      if (r.link_referensi) chips += `<span class="chip"><a href="${r.link_referensi}" target="_blank" rel="noopener" style="color:#2563eb;text-decoration:none;">🔗 Link Produk</a></span>`;
+      if (r.keyakinan_winning) chips += `<span class="chip" style="background:${yakinBg};color:${yakinColor};font-weight:700;">🎯 ${r.keyakinan_winning}% yakin</span>`;
 
       // Info budget dari admin (saat disetujui)
       let infoBlock = '';
@@ -3442,11 +3445,12 @@
           </div>
           <div style="display:flex;gap:8px;align-items:flex-start;flex-shrink:0;">
             <span class="${badgeClass}">${badgeLabel}</span>
-            ${isAdmin && r.status === 'pending' ? `<button class="btn btn-outline btn-sm" onclick="openRisetProsesModal('${r.id}','${userNameEnc}','${namaEnc}','${alasanEnc}','${linkEnc}',${r.estimasi_budget || 0})">🔬 Proses</button>` : ''}
+            ${isAdmin && r.status === 'pending' ? `<button class="btn btn-outline btn-sm" onclick="openRisetProsesModal('${r.id}','${userNameEnc}','${namaEnc}','${alasanEnc}','${encodeURIComponent(r.strategi||'')}',${r.keyakinan_winning||0})">🔬 Proses</button>` : ''}
           </div>
         </div>
         <div class="req-chips" style="margin-top:10px;">${chips}</div>
         <div style="margin-top:8px;font-size:12px;color:var(--text-sub);line-height:1.5;">📝 ${r.alasan}</div>
+        ${r.strategi ? `<div style="margin-top:6px;font-size:12px;color:var(--text-sub);line-height:1.5;">🎯 <strong>Strategi:</strong> ${r.strategi}</div>` : ''}
         ${infoBlock}
       </div>`;
     }).join('');
@@ -3467,23 +3471,25 @@
     document.getElementById('rp-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  window.openRisetProsesModal = function(id, userNameEnc, namaEnc, alasanEnc, linkEnc, estBudget) {
+  window.openRisetProsesModal = function(id, userNameEnc, namaEnc, alasanEnc, strategiEnc, yakin) {
     const userName = decodeURIComponent(userNameEnc);
     const nama = decodeURIComponent(namaEnc);
     const alasan = decodeURIComponent(alasanEnc);
-    const link = decodeURIComponent(linkEnc);
+    const strategi = decodeURIComponent(strategiEnc || '');
     document.getElementById('rpi-request-id').value = id;
-    document.getElementById('rpi-budget').value = estBudget ? parseInt(estBudget).toLocaleString('id-ID') : '';
+    document.getElementById('rpi-budget').value = '';
     document.getElementById('rpi-catatan').value = '';
     document.getElementById('rpi-err').style.display = 'none';
     document.getElementById('rpi-reject-wrap').style.display = 'none';
     document.getElementById('rpi-approve-wrap').style.display = 'block';
+    const yakinColor = yakin >= 70 ? '#065f46' : yakin >= 40 ? '#92400e' : '#991b1b';
+    const yakinBg = yakin >= 70 ? '#d1fae5' : yakin >= 40 ? '#fef3c7' : '#fee2e2';
     document.getElementById('rpi-detail').innerHTML = `
       <div style="font-weight:700;margin-bottom:4px;">${userName}</div>
       <div>Produk: <strong>${nama}</strong></div>
-      ${link ? `<div style="margin-top:4px;">🔗 <a href="${link}" target="_blank" rel="noopener" style="color:#2563eb;">${link}</a></div>` : ''}
-      ${estBudget ? `<div style="margin-top:4px;">💰 Estimasi budget: Rp ${parseInt(estBudget).toLocaleString('id-ID')}/hari</div>` : ''}
-      <div style="margin-top:6px;color:var(--text-sub);line-height:1.5;">${alasan}</div>
+      ${yakin ? `<div style="margin-top:6px;"><span style="display:inline-block;padding:3px 10px;border-radius:20px;font-size:12px;font-weight:700;background:${yakinBg};color:${yakinColor};">🎯 ${yakin}% yakin winning</span></div>` : ''}
+      <div style="margin-top:6px;color:var(--text-sub);line-height:1.5;">📝 <strong>Alasan:</strong> ${alasan}</div>
+      ${strategi ? `<div style="margin-top:4px;color:var(--text-sub);line-height:1.5;">🎯 <strong>Strategi:</strong> ${strategi}</div>` : ''}
     `;
     // Format budget input di modal
     const rpiBudgetEl = document.getElementById('rpi-budget');
