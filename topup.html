@@ -574,12 +574,13 @@
         <!-- Form request (advertiser only) -->
         <div id="riset-form-wrap">
           <div class="card" style="margin-bottom:20px;">
-            <div class="card-header">
-              <div>
-                <div class="card-title">Request Riset Produk</div>
+            <div class="card-header" onclick="toggleRisetSection('riset-form-body', this)" style="cursor:pointer;user-select:none;">
+              <div style="flex:1;">
+                <div class="card-title">Request Riset Produk <span class="riset-chevron" style="font-size:12px;color:var(--text-sub);margin-left:6px;">▼</span></div>
                 <div class="card-sub">Ajukan riset produk baru, admin akan review & siapkan budget iklannya</div>
               </div>
             </div>
+            <div id="riset-form-body">
             <div class="form-group">
               <label class="form-label">Produk <span>*</span></label>
               <select id="rp-nama" class="form-input form-select">
@@ -617,6 +618,7 @@
             <button class="btn btn-primary" id="rp-submit" onclick="submitRisetProduk()" style="width:100%;">
               Submit Request Riset
             </button>
+            </div><!-- end riset-form-body -->
           </div>
         </div>
 
@@ -629,7 +631,10 @@
 
         <!-- List request -->
         <div class="card">
-          <div class="card-title" style="margin-bottom:14px;" id="rp-list-title">Riwayat Request Riset</div>
+          <div style="cursor:pointer;user-select:none;margin-bottom:14px;" onclick="toggleRisetSection('rp-list', this)">
+            <span class="card-title" id="rp-list-title">Riwayat Request Riset</span>
+            <span class="riset-chevron" style="font-size:12px;color:var(--text-sub);margin-left:6px;">▼</span>
+          </div>
           <div id="rp-list">
             <div class="loading-state"><div class="spinner"></div></div>
           </div>
@@ -3376,6 +3381,15 @@
   // ══════════════════════════════════════════════════
   // ══ RISET PRODUK ══
   // ══════════════════════════════════════════════════
+  window.toggleRisetSection = function(bodyId, headerEl) {
+    const body = document.getElementById(bodyId);
+    if (!body) return;
+    const isHidden = body.style.display === 'none';
+    body.style.display = isHidden ? '' : 'none';
+    const chevron = headerEl.querySelector('.riset-chevron');
+    if (chevron) chevron.textContent = isHidden ? '▼' : '▶';
+  };
+
   let risetProdukPage = 0;
   let risetProdukTotal = 0;
   const RISET_PAGE_SIZE = 10;
@@ -3472,6 +3486,28 @@
       return;
     }
 
+    // Fetch akun iklan + top up logs yang ter-link ke riset yang disetujui
+    const accRisetIds = data.filter(r => r.status === 'disetujui').map(r => r.id);
+    let risetSpendMap = {}; // riset_id → total spend
+    if (accRisetIds.length) {
+      const { data: accRows } = await sb.from('topup_ad_accounts')
+        .select('id, riset_produk_id, nama_akun')
+        .in('riset_produk_id', accRisetIds);
+      if (accRows?.length) {
+        const accIds = accRows.map(a => a.id);
+        const { data: logs } = await sb.from('topup_ad_account_logs')
+          .select('ad_account_id, amount')
+          .in('ad_account_id', accIds)
+          .eq('type', 'topup');
+        (logs || []).forEach(l => {
+          const acc = accRows.find(a => a.id === l.ad_account_id);
+          if (!acc) return;
+          const rid = acc.riset_produk_id;
+          risetSpendMap[rid] = (risetSpendMap[rid] || 0) + Math.abs(Number(l.amount));
+        });
+      }
+    }
+
     const totalPages = Math.ceil(risetProdukTotal / RISET_PAGE_SIZE);
 
     el.innerHTML = data.map(r => {
@@ -3490,12 +3526,32 @@
       // Info dari admin (saat disetujui)
       let infoBlock = '';
       if (r.status === 'disetujui') {
+        const RISET_BUDGET = 3000000;
+        const spent = risetSpendMap[r.id] || 0;
+        const sisa = Math.max(0, RISET_BUDGET - spent);
+        const pctUsed = Math.min(100, Math.round((spent / RISET_BUDGET) * 100));
+        const barColor = pctUsed >= 90 ? '#ef4444' : pctUsed >= 60 ? '#f59e0b' : '#10b981';
         infoBlock = `
           <div style="margin-top:12px;padding:14px 16px;background:#f0fdf4;border:1.5px solid #bbf7d0;border-radius:10px;">
             <div style="font-size:12px;font-weight:700;color:#065f46;margin-bottom:8px;">✅ Riset Disetujui</div>
             <div style="font-size:13px;color:var(--text);line-height:1.6;">
               <div>💰 Budget: <strong>Rp 3.000.000</strong> · 📊 CAQ max: <strong>53%</strong> · 🤖 Wajib <strong>CS AI</strong></div>
               ${r.catatan_admin ? `<div style="margin-top:6px;color:var(--text-sub);">📝 ${r.catatan_admin}</div>` : ''}
+            </div>
+            <div style="margin-top:12px;padding-top:12px;border-top:1px solid #bbf7d0;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span style="font-size:11px;font-weight:700;color:#065f46;">💰 Progress Budget</span>
+                <span style="font-size:11px;font-weight:700;color:${pctUsed >= 90 ? '#ef4444' : '#065f46'};">${pctUsed}%</span>
+              </div>
+              <div style="height:8px;background:#d1fae5;border-radius:4px;overflow:hidden;margin-bottom:8px;">
+                <div style="height:100%;width:${pctUsed}%;background:${barColor};border-radius:4px;transition:width .3s;"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-size:12px;">
+                <span style="color:var(--text-sub);">Terpakai: <strong style="color:var(--text);">Rp ${spent.toLocaleString('id-ID')}</strong></span>
+                <span style="color:var(--text-sub);">Sisa: <strong style="color:${sisa <= 0 ? '#ef4444' : '#065f46'};">Rp ${sisa.toLocaleString('id-ID')}</strong></span>
+              </div>
+              ${sisa <= 0 ? '<div style="margin-top:8px;font-size:12px;font-weight:700;color:#ef4444;text-align:center;padding:6px;background:#fee2e2;border-radius:6px;">⚠️ Budget riset habis</div>' : ''}
+              ${spent === 0 ? '<div style="margin-top:6px;font-size:11px;color:var(--text-sub);text-align:center;">Belum ada top up — buat akun iklan & hubungkan ke produk ini</div>' : ''}
             </div>
           </div>`;
       }
