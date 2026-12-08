@@ -581,8 +581,10 @@
               </div>
             </div>
             <div class="form-group">
-              <label class="form-label">Nama Produk <span>*</span></label>
-              <input type="text" id="rp-nama" class="form-input" placeholder="Contoh: Herbanesia Kapsul Mata" />
+              <label class="form-label">Produk <span>*</span></label>
+              <select id="rp-nama" class="form-input form-select">
+                <option value="">— Pilih Produk —</option>
+              </select>
             </div>
             <div class="form-group">
               <label class="form-label">Link / Referensi Produk</label>
@@ -2048,6 +2050,7 @@
     }
     if (tab === 'riset-produk') {
       risetProdukPage = 0;
+      populateRisetProdukDropdown();
       loadRisetProdukList();
     }
   };
@@ -3295,6 +3298,17 @@
   let risetProdukPage = 0;
   let risetProdukTotal = 0;
   const RISET_PAGE_SIZE = 10;
+
+  function populateRisetProdukDropdown() {
+    const sel = document.getElementById('rp-nama');
+    if (!sel || sel.options.length > 1) return; // sudah diisi
+    (products || []).forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.name;
+      opt.textContent = p.name;
+      sel.appendChild(opt);
+    });
+  }
 
   // Format budget input
   const rpBudgetEl = document.getElementById('rp-budget');
