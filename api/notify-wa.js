@@ -1257,7 +1257,7 @@ Field tidak ditemukan = null.` }
 
   // ── notify_riset_produk_request: notif WA ke admin saat advertiser request riset produk ──
   if (action === 'notify_riset_produk_request') {
-    const { user_name, nama_produk, alasan, estimasi_budget } = body;
+    const { user_name, nama_produk, alasan, strategi, keyakinan_winning } = body;
 
     const { data: cfgWithToken } = await sb.from('app_config')
       .select('fonnte_token').not('fonnte_token', 'is', null).neq('fonnte_token', '').limit(1).maybeSingle();
@@ -1273,18 +1273,18 @@ Field tidak ditemukan = null.` }
     const targets = (waCfgs || []).filter(c => c.wa_target).map(c => formatWaTarget(c.wa_target));
     if (!targets.length) return res.json({ ok: false, warn: 'No admin WA' });
 
-    const budgetLine = estimasi_budget ? `💰 Estimasi budget: Rp ${parseInt(estimasi_budget).toLocaleString('id-ID')}/hari` : '';
     const pesan = [
       `🔬 *Request Riset Produk Baru*`,
       ``,
       `👤 *${user_name}*`,
       `📦 Produk: *${nama_produk}*`,
-      budgetLine,
+      `🎯 Yakin winning: *${keyakinan_winning || 50}%*`,
       `📝 ${alasan}`,
+      strategi ? `🎯 Strategi: ${strategi}` : '',
       ``,
       `Cek di Adv Adsy → Top Up → Riset Produk`,
       `_${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })}_`
-    ].filter(l => l).join('\n');
+    ].filter(l => l !== '').join('\n');
 
     const results = await Promise.all(targets.map(target =>
       fetch('https://api.fonnte.com/send', {
