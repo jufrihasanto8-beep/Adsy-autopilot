@@ -944,10 +944,8 @@
 
       <!-- Form approve (default) -->
       <div id="rpi-approve-wrap">
-        <div class="modal-field">
-          <label>Budget yang Disiapkan <span style="color:var(--danger)">*</span></label>
-          <input type="text" id="rpi-budget" class="form-input" inputmode="numeric" placeholder="Contoh: 500.000" />
-          <div style="font-size:11px;color:var(--text-sub);margin-top:4px;">Budget harian yang dialokasikan untuk riset produk ini</div>
+        <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:12.5px;color:#065f46;line-height:1.6;">
+          💰 Budget riset: <strong>Rp 3.000.000</strong> · 📊 CAQ max: <strong>53%</strong> · 🤖 Wajib <strong>CS AI</strong>
         </div>
         <div class="modal-field">
           <label>Catatan untuk Advertiser</label>
@@ -958,7 +956,7 @@
         <div style="display:flex;gap:10px;">
           <button class="btn btn-outline" style="flex:1;" onclick="closeModal('modal-riset-proses')">Batal</button>
           <button class="btn" style="flex:1;background:#fee2e2;color:#991b1b;border:1.5px solid #fca5a5;" onclick="showRisetRejectForm()">❌ Tolak</button>
-          <button class="btn btn-success" style="flex:2;" id="rpi-approve-btn" onclick="approveRisetProduk()">✅ Approve & Siapkan Budget</button>
+          <button class="btn btn-success" style="flex:2;" id="rpi-approve-btn" onclick="approveRisetProduk()">✅ ACC Riset</button>
         </div>
       </div>
 
@@ -3421,14 +3419,14 @@
       let chips = `<span class="chip">🔬 ${r.nama_produk}</span>`;
       if (r.keyakinan_winning) chips += `<span class="chip" style="background:${yakinBg};color:${yakinColor};font-weight:700;">🎯 ${r.keyakinan_winning}% yakin</span>`;
 
-      // Info budget dari admin (saat disetujui)
+      // Info dari admin (saat disetujui)
       let infoBlock = '';
-      if (r.status === 'disetujui' && r.budget_disiapkan) {
+      if (r.status === 'disetujui') {
         infoBlock = `
           <div style="margin-top:12px;padding:14px 16px;background:#f0fdf4;border:1.5px solid #bbf7d0;border-radius:10px;">
             <div style="font-size:12px;font-weight:700;color:#065f46;margin-bottom:8px;">✅ Riset Disetujui</div>
             <div style="font-size:13px;color:var(--text);line-height:1.6;">
-              <div>💰 Budget disiapkan: <strong>Rp ${parseInt(r.budget_disiapkan).toLocaleString('id-ID')}</strong>/hari</div>
+              <div>💰 Budget: <strong>Rp 3.000.000</strong> · 📊 CAQ max: <strong>53%</strong> · 🤖 Wajib <strong>CS AI</strong></div>
               ${r.catatan_admin ? `<div style="margin-top:6px;color:var(--text-sub);">📝 ${r.catatan_admin}</div>` : ''}
             </div>
           </div>`;
@@ -3481,7 +3479,6 @@
     const alasan = decodeURIComponent(alasanEnc);
     const strategi = decodeURIComponent(strategiEnc || '');
     document.getElementById('rpi-request-id').value = id;
-    document.getElementById('rpi-budget').value = '';
     document.getElementById('rpi-catatan').value = '';
     document.getElementById('rpi-err').style.display = 'none';
     document.getElementById('rpi-reject-wrap').style.display = 'none';
@@ -3495,12 +3492,6 @@
       <div style="margin-top:6px;color:var(--text-sub);line-height:1.5;">📝 <strong>Alasan:</strong> ${alasan}</div>
       ${strategi ? `<div style="margin-top:4px;color:var(--text-sub);line-height:1.5;">🎯 <strong>Strategi:</strong> ${strategi}</div>` : ''}
     `;
-    // Format budget input di modal
-    const rpiBudgetEl = document.getElementById('rpi-budget');
-    rpiBudgetEl.oninput = function() {
-      const raw = this.value.replace(/\D/g, '');
-      this.value = raw ? parseInt(raw).toLocaleString('id-ID') : '';
-    };
     openModal('modal-riset-proses');
   };
 
@@ -3517,12 +3508,9 @@
 
   window.approveRisetProduk = async function() {
     const id = document.getElementById('rpi-request-id').value;
-    const budgetStr = document.getElementById('rpi-budget').value.trim();
-    const budget = parseBudgetVal(budgetStr);
     const catatan = document.getElementById('rpi-catatan').value.trim();
     const errEl = document.getElementById('rpi-err');
     errEl.style.display = 'none';
-    if (!budget) { errEl.textContent = 'Budget yang disiapkan wajib diisi.'; errEl.style.display = 'block'; return; }
 
     const btn = document.getElementById('rpi-approve-btn');
     btn.disabled = true; btn.textContent = 'Memproses...';
@@ -3531,14 +3519,14 @@
       if (fetchErr) throw new Error(fetchErr.message);
 
       const { error } = await sb.from('riset_produk_requests')
-        .update({ status: 'disetujui', budget_disiapkan: budget, catatan_admin: catatan || null, updated_at: new Date().toISOString() })
+        .update({ status: 'disetujui', catatan_admin: catatan || null, updated_at: new Date().toISOString() })
         .eq('id', id);
       if (error) throw new Error(error.message);
 
       await fetch('/api/notify-wa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'notify_riset_produk_info', user_id: req.user_id, user_name: req.user_name, nama_produk: req.nama_produk, status: 'disetujui', budget, catatan })
+        body: JSON.stringify({ action: 'notify_riset_produk_info', user_id: req.user_id, user_name: req.user_name, nama_produk: req.nama_produk, status: 'disetujui', catatan })
       }).catch(() => {});
 
       showToast('Riset produk disetujui!', 'success');
@@ -3548,7 +3536,7 @@
       errEl.textContent = 'Error: ' + e.message;
       errEl.style.display = 'block';
     } finally {
-      btn.disabled = false; btn.textContent = '✅ Approve & Siapkan Budget';
+      btn.disabled = false; btn.textContent = '✅ ACC Riset';
     }
   };
 
