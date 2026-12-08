@@ -3493,68 +3493,105 @@
       return;
     }
 
-    // Fetch akun iklan + top up logs yang ter-link ke riset yang disetujui
-    const accRisetIds = data.filter(r => r.status === 'disetujui').map(r => r.id);
+    // Fetch spend + omzet data
+    const activeStatuses = ['disetujui', 'review', 'selesai'];
+    const accRisetIds = data.filter(r => activeStatuses.includes(r.status)).map(r => r.id);
     let risetSpendMap = {}; // riset_id → total spend
     let risetOmzetMap = {}; // riset_id → total omzet
+
     if (accRisetIds.length) {
-      const { data: accRows } = await sb.from('topup_ad_accounts')
-        .select('id, riset_produk_id, nama_akun, laporan_assignment')
-        .in('riset_produk_id', accRisetIds);
-      if (accRows?.length) {
-        const accIds = accRows.map(a => a.id);
-        const { data: logs } = await sb.from('topup_ad_account_logs')
-          .select('ad_account_id, amount')
-          .in('ad_account_id', accIds)
-          .eq('type', 'topup');
-        (logs || []).forEach(l => {
-          const acc = accRows.find(a => a.id === l.ad_account_id);
-          if (!acc) return;
-          const rid = acc.riset_produk_id;
-          risetSpendMap[rid] = (risetSpendMap[rid] || 0) + Math.abs(Number(l.amount));
+      if (isAdmin) {
+        // Admin: pakai cached values dari kolom last_spend / last_omzet
+        data.filter(r => activeStatuses.includes(r.status)).forEach(r => {
+          risetSpendMap[r.id] = Number(r.last_spend) || 0;
+          risetOmzetMap[r.id] = Number(r.last_omzet) || 0;
         });
+      } else {
+        // Advertiser: fetch dari Laporan Akuisisi API lalu cache ke Supabase
+        const { data: accRows } = await sb.from('topup_ad_accounts')
+          .select('id, riset_produk_id, nama_akun, laporan_assignment')
+          .in('riset_produk_id', accRisetIds);
+        if (accRows?.length) {
+          try {
+            const { data: { session } } = await sb.auth.getSession();
+            if (session) {
+              const accRequests = data.filter(r => activeStatuses.includes(r.status));
+              const earliestACC = accRequests.reduce((min, r) => {
+                const d = r.updated_at || r.created_at;
+                return d < min ? d : min;
+              }, accRequests[0]?.updated_at || accRequests[0]?.created_at);
+              const startDate = earliestACC ? earliestACC.split('T')[0] : '2026-01-01';
+              const now = new Date();
+              const endDate = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+              const headers = { 'X-Advertiser-Token': session.access_token };
 
-        // Fetch omzet dari Laporan Akuisisi
-        try {
-          const { data: { session } } = await sb.auth.getSession();
-          if (session) {
-            // Ambil date range: dari tanggal ACC sampai hari ini
-            const accRequests = data.filter(r => r.status === 'disetujui');
-            const earliestACC = accRequests.reduce((min, r) => {
-              const d = r.updated_at || r.created_at;
-              return d < min ? d : min;
-            }, accRequests[0]?.updated_at || accRequests[0]?.created_at);
-            const startDate = earliestACC ? earliestACC.split('T')[0] : '2026-01-01';
-            const now = new Date();
-            const endDate = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+              const urlReports = new URL(`${LAPORAN_API}/api/laporan-bridge`);
+              urlReports.searchParams.set('action', 'adv-reports');
+              urlReports.searchParams.set('start', startDate);
+              urlReports.searchParams.set('end', endDate);
 
-            const url = new URL(`${LAPORAN_API}/api/laporan-bridge`);
-            url.searchParams.set('action', 'adv-reports');
-            url.searchParams.set('start', startDate);
-            url.searchParams.set('end', endDate);
-            const resp = await fetch(url, { headers: { 'X-Advertiser-Token': session.access_token } });
-            if (resp.ok) {
-              const rData = await resp.json();
-              const reports = rData.reports || [];
-              // Map omzet per riset: match product dari laporan_assignment ke reports
+              const urlAds = new URL(`${LAPORAN_API}/api/laporan-bridge`);
+              urlAds.searchParams.set('action', 'adv-ads');
+              urlAds.searchParams.set('start', startDate);
+              urlAds.searchParams.set('end', endDate);
+
+              const [respReports, respAds] = await Promise.all([
+                fetch(urlReports, { headers }).then(r => r.ok ? r.json() : {}).catch(() => ({})),
+                fetch(urlAds, { headers }).then(r => r.ok ? r.json() : {}).catch(() => ({}))
+              ]);
+
+              const reports = respReports.reports || [];
+              const adsData = respAds.ads || [];
+
               accRows.forEach(acc => {
                 if (!acc.riset_produk_id || !acc.laporan_assignment) return;
                 const parts = acc.laporan_assignment.split('|||');
                 const prodName = parts[0] || '';
-                const matchingReports = reports.filter(rep => rep.product === prodName);
-                const omzet = matchingReports.reduce((s, rep) => s + (Number(rep.revenue) || 0), 0);
+
+                const matchReports = reports.filter(rep => rep.product === prodName);
+                const omzet = matchReports.reduce((s, rep) => s + (Number(rep.revenue) || 0), 0);
                 risetOmzetMap[acc.riset_produk_id] = (risetOmzetMap[acc.riset_produk_id] || 0) + omzet;
+
+                const matchAds = adsData.filter(ad => ad.product === prodName && ad.ad_account_name === acc.nama_akun);
+                const spend = matchAds.reduce((s, ad) => s + (Number(ad.budget) || 0) + (Number(ad.tax) || 0), 0);
+                risetSpendMap[acc.riset_produk_id] = (risetSpendMap[acc.riset_produk_id] || 0) + spend;
               });
+
+              // Cache spend+omzet ke Supabase agar admin bisa lihat
+              const RISET_BUDGET_LIMIT = 3000000;
+              const updateJobs = accRisetIds.map(async (rid) => {
+                const sp = risetSpendMap[rid] || 0;
+                const om = risetOmzetMap[rid] || 0;
+                const updateData = { last_spend: sp, last_omzet: om, progress_updated_at: new Date().toISOString() };
+
+                // Kalau spend >= 3 juta & masih status disetujui → update ke review + notif admin
+                const risetRow = data.find(r => r.id === rid);
+                if (sp >= RISET_BUDGET_LIMIT && risetRow?.status === 'disetujui') {
+                  updateData.status = 'review';
+                  // Notif WA ke admin
+                  fetch('/api/notify-wa', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      action: 'notify_riset_budget_habis',
+                      user_name: risetRow.user_name, nama_produk: risetRow.nama_produk,
+                      spend: sp, omzet: om, riset_id: rid
+                    })
+                  }).catch(() => {});
+                }
+                return sb.from('riset_produk_requests').update(updateData).eq('id', rid);
+              });
+              await Promise.all(updateJobs).catch(() => {});
             }
-          }
-        } catch {}
+          } catch {}
+        }
       }
     }
 
     const totalPages = Math.ceil(risetProdukTotal / RISET_PAGE_SIZE);
 
     el.innerHTML = data.map(r => {
-      const statusMap = { pending: ['badge-pending', '⏳ Pending'], disetujui: ['badge-approved', '✅ Disetujui'], ditolak: ['badge-rejected', '❌ Ditolak'] };
+      const statusMap = { pending: ['badge-pending', '⏳ Pending'], disetujui: ['badge-approved', '✅ Disetujui'], ditolak: ['badge-rejected', '❌ Ditolak'], review: ['badge-pending', '⚠️ Review Budget'], selesai: ['badge-approved', '🏁 Selesai'] };
       const [badgeClass, badgeLabel] = statusMap[r.status] || ['badge-pending', r.status];
       const tgl = new Date(r.created_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
       const namaEnc = encodeURIComponent(r.nama_produk || '');
@@ -3566,9 +3603,9 @@
       let chips = `<span class="chip">🔬 ${r.nama_produk}</span>`;
       if (r.keyakinan_winning) chips += `<span class="chip" style="background:${yakinBg};color:${yakinColor};font-weight:700;">🎯 ${r.keyakinan_winning}% yakin</span>`;
 
-      // Info dari admin (saat disetujui)
+      // Info block berdasarkan status
       let infoBlock = '';
-      if (r.status === 'disetujui') {
+      if (['disetujui','review','selesai'].includes(r.status)) {
         const RISET_BUDGET = 3000000;
         const spent = risetSpendMap[r.id] || 0;
         const sisa = Math.max(0, RISET_BUDGET - spent);
@@ -3578,30 +3615,54 @@
         const caq = omzet > 0 ? Math.round((spent / omzet) * 100) : null;
         const caqColor = caq === null ? 'var(--text-sub)' : caq <= 53 ? '#065f46' : '#ef4444';
         const caqBg = caq === null ? 'var(--gray-1)' : caq <= 53 ? '#d1fae5' : '#fee2e2';
+
+        const headerMap = {
+          disetujui: { bg: '#f0fdf4', border: '#bbf7d0', color: '#065f46', icon: '✅', label: 'Riset Disetujui' },
+          review: { bg: '#fef3c7', border: '#fcd34d', color: '#92400e', icon: '⚠️', label: 'Budget Habis — Menunggu Keputusan' },
+          selesai: { bg: '#f0f9ff', border: '#93c5fd', color: '#1e40af', icon: '🏁', label: 'Riset Selesai' }
+        };
+        const h = headerMap[r.status];
+
+        // Tombol admin untuk review
+        let adminReviewButtons = '';
+        if (isAdmin && r.status === 'review') {
+          adminReviewButtons = `
+            <div style="margin-top:12px;padding-top:12px;border-top:1px solid ${h.border};display:flex;gap:8px;">
+              <button class="btn btn-sm" style="flex:1;background:#10b981;color:#fff;border:none;padding:8px 12px;border-radius:8px;font-weight:700;cursor:pointer;" onclick="lanjutRiset('${r.id}')">🟢 Lanjut Riset</button>
+              <button class="btn btn-sm" style="flex:1;background:#ef4444;color:#fff;border:none;padding:8px 12px;border-radius:8px;font-weight:700;cursor:pointer;" onclick="stopRiset('${r.id}','${encodeURIComponent(r.user_name||'')}','${namaEnc}')">🔴 Stop Riset</button>
+            </div>`;
+        }
+
+        // Waktu terakhir update progress (untuk admin)
+        const progressTime = r.progress_updated_at
+          ? `<div style="font-size:10px;color:var(--text-sub);text-align:right;margin-top:6px;">Update: ${new Date(r.progress_updated_at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</div>`
+          : (isAdmin ? '<div style="font-size:10px;color:var(--text-sub);text-align:right;margin-top:6px;">Belum ada data progress</div>' : '');
+
         infoBlock = `
-          <div style="margin-top:12px;padding:14px 16px;background:#f0fdf4;border:1.5px solid #bbf7d0;border-radius:10px;">
-            <div style="font-size:12px;font-weight:700;color:#065f46;margin-bottom:8px;">✅ Riset Disetujui</div>
+          <div style="margin-top:12px;padding:14px 16px;background:${h.bg};border:1.5px solid ${h.border};border-radius:10px;">
+            <div style="font-size:12px;font-weight:700;color:${h.color};margin-bottom:8px;">${h.icon} ${h.label}</div>
             <div style="font-size:13px;color:var(--text);line-height:1.6;">
               <div>💰 Budget: <strong>Rp 3.000.000</strong> · 📊 CAQ max: <strong>53%</strong> · 🤖 Wajib <strong>CS AI</strong></div>
               ${r.catatan_admin ? `<div style="margin-top:6px;color:var(--text-sub);">📝 ${r.catatan_admin}</div>` : ''}
             </div>
-            <div style="margin-top:12px;padding-top:12px;border-top:1px solid #bbf7d0;">
+            <div style="margin-top:12px;padding-top:12px;border-top:1px solid ${h.border};">
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                <span style="font-size:11px;font-weight:700;color:#065f46;">💰 Progress Budget</span>
-                <span style="font-size:11px;font-weight:700;color:${pctUsed >= 90 ? '#ef4444' : '#065f46'};">${pctUsed}%</span>
+                <span style="font-size:11px;font-weight:700;color:${h.color};">💰 Progress Budget</span>
+                <span style="font-size:11px;font-weight:700;color:${pctUsed >= 90 ? '#ef4444' : h.color};">${pctUsed}%</span>
               </div>
-              <div style="height:8px;background:#d1fae5;border-radius:4px;overflow:hidden;margin-bottom:8px;">
+              <div style="height:8px;background:${h.border}33;border-radius:4px;overflow:hidden;margin-bottom:8px;">
                 <div style="height:100%;width:${pctUsed}%;background:${barColor};border-radius:4px;transition:width .3s;"></div>
               </div>
               <div style="display:flex;justify-content:space-between;font-size:12px;">
                 <span style="color:var(--text-sub);">Terpakai: <strong style="color:var(--text);">Rp ${spent.toLocaleString('id-ID')}</strong></span>
-                <span style="color:var(--text-sub);">Sisa: <strong style="color:${sisa <= 0 ? '#ef4444' : '#065f46'};">Rp ${sisa.toLocaleString('id-ID')}</strong></span>
+                <span style="color:var(--text-sub);">Sisa: <strong style="color:${sisa <= 0 ? '#ef4444' : h.color};">Rp ${sisa.toLocaleString('id-ID')}</strong></span>
               </div>
-              ${sisa <= 0 ? '<div style="margin-top:8px;font-size:12px;font-weight:700;color:#ef4444;text-align:center;padding:6px;background:#fee2e2;border-radius:6px;">⚠️ Budget riset habis</div>' : ''}
-              ${spent === 0 ? '<div style="margin-top:6px;font-size:11px;color:var(--text-sub);text-align:center;">Belum ada top up — buat akun iklan & hubungkan ke produk ini</div>' : ''}
+              ${r.status === 'review' ? '<div style="margin-top:8px;font-size:12px;font-weight:700;color:#92400e;text-align:center;padding:6px;background:#fef3c7;border-radius:6px;">⚠️ Budget riset habis — menunggu keputusan admin</div>' : ''}
+              ${r.status === 'disetujui' && sisa <= 0 ? '<div style="margin-top:8px;font-size:12px;font-weight:700;color:#ef4444;text-align:center;padding:6px;background:#fee2e2;border-radius:6px;">⚠️ Budget riset habis</div>' : ''}
+              ${spent === 0 ? '<div style="margin-top:6px;font-size:11px;color:var(--text-sub);text-align:center;">Belum ada spend — buat akun iklan & hubungkan ke produk ini</div>' : ''}
             </div>
-            <div style="margin-top:12px;padding-top:12px;border-top:1px solid #bbf7d0;">
-              <div style="font-size:11px;font-weight:700;color:#065f46;margin-bottom:8px;">📊 Performa Riset</div>
+            <div style="margin-top:12px;padding-top:12px;border-top:1px solid ${h.border};">
+              <div style="font-size:11px;font-weight:700;color:${h.color};margin-bottom:8px;">📊 Performa Riset</div>
               <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
                 <div style="background:var(--gray-1);border-radius:8px;padding:8px 10px;text-align:center;">
                   <div style="font-size:10px;color:var(--text-sub);margin-bottom:2px;">Spend</div>
@@ -3617,7 +3678,9 @@
                   ${caq !== null ? `<div style="font-size:9px;font-weight:700;color:${caqColor};">${caq <= 53 ? '✅ On Track' : '⚠️ Over'}</div>` : ''}
                 </div>
               </div>
+              ${progressTime}
             </div>
+            ${adminReviewButtons}
           </div>`;
       }
       if (r.status === 'ditolak' && r.catatan_admin) {
@@ -3761,6 +3824,50 @@
       errEl.style.display = 'block';
     } finally {
       btn.disabled = false; btn.textContent = '❌ Konfirmasi Tolak';
+    }
+  };
+
+  // ── Lanjut / Stop Riset (admin decision setelah budget habis) ──
+  window.lanjutRiset = async function(id) {
+    if (!confirm('Lanjutkan riset ini? Status akan kembali ke "Disetujui" dan budget di-reset.')) return;
+    try {
+      const { error } = await sb.from('riset_produk_requests')
+        .update({ status: 'disetujui', last_spend: 0, last_omzet: 0, progress_updated_at: null, updated_at: new Date().toISOString() })
+        .eq('id', id);
+      if (error) throw new Error(error.message);
+      showToast('Riset dilanjutkan — budget di-reset ke Rp 3.000.000', 'success');
+      loadRisetProdukList();
+    } catch (e) {
+      showToast('Gagal: ' + e.message, 'error');
+    }
+  };
+
+  window.stopRiset = async function(id, userNameEnc, namaEnc) {
+    if (!confirm('Stop riset produk ini? Status akan jadi "Selesai".')) return;
+    try {
+      const { data: req } = await sb.from('riset_produk_requests').select('user_id, user_name, nama_produk').eq('id', id).single();
+      const { error } = await sb.from('riset_produk_requests')
+        .update({ status: 'selesai', updated_at: new Date().toISOString() })
+        .eq('id', id);
+      if (error) throw new Error(error.message);
+
+      // Notif ke advertiser bahwa riset selesai
+      if (req) {
+        fetch('/api/notify-wa', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'notify_riset_produk_info', user_id: req.user_id,
+            user_name: req.user_name, nama_produk: req.nama_produk,
+            status: 'ditolak', catatan: 'Riset produk dihentikan — budget sudah habis. Silakan diskusi dengan admin untuk langkah selanjutnya.'
+          })
+        }).catch(() => {});
+      }
+
+      showToast('Riset dihentikan — status: Selesai', 'success');
+      loadRisetProdukList();
+    } catch (e) {
+      showToast('Gagal: ' + e.message, 'error');
     }
   };
 </script>
