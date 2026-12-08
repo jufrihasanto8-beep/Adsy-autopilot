@@ -1378,6 +1378,53 @@ Field tidak ditemukan = null.` }
     }
   }
 
+  // ── notify_riset_budget_habis: notif WA ke admin saat budget riset 3 juta habis ──
+  if (action === 'notify_riset_budget_habis') {
+    const { user_name, nama_produk, spend, omzet, riset_id } = body;
+
+    const { data: cfgWithToken } = await sb.from('app_config')
+      .select('fonnte_token').not('fonnte_token', 'is', null).neq('fonnte_token', '').limit(1).maybeSingle();
+    const fonnteToken = cfgWithToken?.fonnte_token || process.env.FONNTE_TOKEN;
+    if (!fonnteToken) return res.json({ ok: false, warn: 'No fonnte token' });
+
+    const { data: admins } = await sb.from('profiles')
+      .select('id').in('role', ['admin', 'superadmin']);
+    if (!admins?.length) return res.json({ ok: false, warn: 'No admin' });
+
+    const { data: waCfgs } = await sb.from('app_config')
+      .select('user_id, wa_target').in('user_id', admins.map(a => a.id));
+    const targets = (waCfgs || []).filter(c => c.wa_target).map(c => formatWaTarget(c.wa_target));
+    if (!targets.length) return res.json({ ok: false, warn: 'No admin WA' });
+
+    const caq = omzet > 0 ? Math.round((spend / omzet) * 100) : null;
+    const pesan = [
+      `⚠️ *Budget Riset Produk Habis!*`,
+      ``,
+      `👤 *${user_name}*`,
+      `📦 Produk: *${nama_produk}*`,
+      `💰 Spend: *Rp ${Number(spend).toLocaleString('id-ID')}* / Rp 3.000.000`,
+      `📈 Omzet: *Rp ${Number(omzet).toLocaleString('id-ID')}*`,
+      caq !== null ? `📊 CAQ: *${caq}%* ${caq <= 53 ? '✅' : '⚠️ Over batas 53%'}` : '',
+      ``,
+      `Silakan review hasil riset dan putuskan:`,
+      `🟢 *Lanjut* — tambah budget riset`,
+      `🔴 *Stop* — hentikan riset produk ini`,
+      ``,
+      `Cek di Adv Adsy → Top Up → Riset Produk`,
+      `_${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })}_`
+    ].filter(l => l !== '').join('\n');
+
+    const results = await Promise.all(targets.map(target =>
+      fetch('https://api.fonnte.com/send', {
+        method: 'POST',
+        headers: { 'Authorization': fonnteToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, message: pesan })
+      }).then(r => r.json()).catch(() => ({ ok: false }))
+    ));
+
+    return res.json({ ok: results.some(r => r.ok || r.status !== false) });
+  }
+
   // ── ACTION: send_ringkasan — BotWA VPS kirim ringkasan harian ke advertiser ──
   if (action === 'send_ringkasan') {
     const { advertiser: advName, message: msg, batch, secret } = req.body;
