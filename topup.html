@@ -3451,6 +3451,13 @@
       document.getElementById('rp-strategi').value = '';
       document.getElementById('rp-yakin').value = 50;
       document.getElementById('rp-yakin-val').textContent = '50%';
+      // Auto-hide form, tampilkan riwayat
+      const formBody = document.getElementById('riset-form-body');
+      if (formBody) {
+        formBody.style.display = 'none';
+        const chevron = formBody.closest('.card')?.querySelector('.riset-chevron');
+        if (chevron) chevron.textContent = '▶';
+      }
       loadRisetProdukList();
     } catch (e) {
       errEl.textContent = 'Error: ' + e.message;
