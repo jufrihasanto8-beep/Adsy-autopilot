@@ -1299,7 +1299,7 @@ Field tidak ditemukan = null.` }
 
   // ── notify_riset_produk_info: notif WA ke advertiser saat admin approve/tolak riset produk ──
   if (action === 'notify_riset_produk_info') {
-    const { user_id, user_name, nama_produk, status, budget, catatan } = body;
+    const { user_id, user_name, nama_produk, status, catatan } = body;
 
     const { data: userCfg } = await sb.from('app_config').select('wa_target').eq('user_id', user_id).single();
     const { data: adminCfg } = await sb.from('app_config').select('fonnte_token').not('fonnte_token', 'is', null).limit(1).maybeSingle();
@@ -1326,7 +1326,9 @@ Field tidak ditemukan = null.` }
           `Halo *${user_name}*,`,
           `Request riset produk *${nama_produk}* sudah disetujui!`,
           ``,
-          budget ? `💰 *Budget disiapkan:* Rp ${parseInt(budget).toLocaleString('id-ID')}/hari` : '',
+          `💰 Budget riset: *Rp 3.000.000*`,
+          `📊 CAQ max: *53%*`,
+          `🤖 Wajib menggunakan *CS AI*`,
           catatan ? `📝 *Catatan:* ${catatan}` : '',
           ``,
           `Cek detail di menu Top Up → Riset Produk.`,
@@ -1351,7 +1353,8 @@ Field tidak ditemukan = null.` }
         ``,
         `Advertiser *${user_name}* sudah di-ACC untuk riset produk:`,
         `📦 Produk: *${nama_produk}*`,
-        budget ? `💰 Budget: Rp ${parseInt(budget).toLocaleString('id-ID')}/hari` : '',
+        `💰 Budget: *Rp 3.000.000*`,
+        `📊 CAQ max: *53%* · 🤖 Wajib *CS AI*`,
         catatan ? `📝 Catatan: ${catatan}` : '',
         ``,
         `Mohon Leader Adv & SL CS mempersiapkan operasional (CS AI, dll).`,
