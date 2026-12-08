@@ -218,6 +218,7 @@
         <button class="topup-tab" data-tab="akun-iklan" onclick="switchTab('akun-iklan')">Akun Iklan</button>
         <button class="topup-tab" data-tab="kartu" onclick="switchTab('kartu')" id="tab-kartu">Kartu</button>
         <button class="topup-tab" data-tab="akun-pro" onclick="switchTab('akun-pro')" id="tab-akun-pro">Akun Pro</button>
+        <button class="topup-tab" data-tab="riset-produk" onclick="switchTab('riset-produk')" id="tab-riset-produk">Riset Produk</button>
       </div>
 
       <!-- ── Panel: Request ── -->
@@ -567,6 +568,58 @@
 
       </div>
 
+      <!-- ── Panel: Riset Produk ── -->
+      <div id="panel-riset-produk" class="topup-panel" style="display:none; max-width:680px; margin:0 auto;">
+
+        <!-- Form request (advertiser only) -->
+        <div id="riset-form-wrap">
+          <div class="card" style="margin-bottom:20px;">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Request Riset Produk</div>
+                <div class="card-sub">Ajukan riset produk baru, admin akan review & siapkan budget iklannya</div>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Nama Produk <span>*</span></label>
+              <input type="text" id="rp-nama" class="form-input" placeholder="Contoh: Herbanesia Kapsul Mata" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Link / Referensi Produk</label>
+              <input type="text" id="rp-link" class="form-input" placeholder="Link Shopee, TikTok Shop, website, dll (opsional)" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Alasan / Target Riset <span>*</span></label>
+              <textarea id="rp-alasan" class="form-input" rows="3" placeholder="Contoh: Produk baru mau test pasar, target CPA di bawah 50rb, audience ibu-ibu 25-45 tahun..." style="resize:vertical;"></textarea>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Estimasi Budget Harian</label>
+              <input type="text" id="rp-budget" class="form-input" inputmode="numeric" placeholder="Contoh: 100.000 (opsional)" />
+            </div>
+            <div id="rp-err" style="font-size:12px;color:var(--danger);display:none;margin-bottom:8px;"></div>
+            <button class="btn btn-primary" id="rp-submit" onclick="submitRisetProduk()" style="width:100%;">
+              Submit Request Riset
+            </button>
+          </div>
+        </div>
+
+        <!-- Admin: info panel -->
+        <div id="riset-admin-info" style="display:none;">
+          <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:12px 14px;margin-bottom:20px;font-size:12.5px;color:#1e40af;line-height:1.6;">
+            🔬 Advertiser mengajukan riset produk di sini. Review dan siapkan budget iklan sebelum approve.
+          </div>
+        </div>
+
+        <!-- List request -->
+        <div class="card">
+          <div class="card-title" style="margin-bottom:14px;" id="rp-list-title">Riwayat Request Riset</div>
+          <div id="rp-list">
+            <div class="loading-state"><div class="spinner"></div></div>
+          </div>
+        </div>
+
+      </div>
+
     </div><!-- end page-content -->
   </main>
 </div><!-- end app-layout -->
@@ -861,6 +914,54 @@
   </div>
 </div>
 
+<!-- ── Modal: Proses Riset Produk (admin) ── -->
+<div class="modal-overlay hidden" id="modal-riset-proses">
+  <div class="modal" style="max-width:460px;">
+    <div class="modal-header">
+      <h3>🔬 Request Riset Produk</h3>
+      <div class="modal-close" onclick="closeModal('modal-riset-proses')">✕</div>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="rpi-request-id" />
+      <div id="rpi-detail" style="background:var(--gray-1);border-radius:10px;padding:12px 14px;margin-bottom:16px;font-size:13px;"></div>
+
+      <!-- Form approve (default) -->
+      <div id="rpi-approve-wrap">
+        <div class="modal-field">
+          <label>Budget yang Disiapkan <span style="color:var(--danger)">*</span></label>
+          <input type="text" id="rpi-budget" class="form-input" inputmode="numeric" placeholder="Contoh: 500.000" />
+          <div style="font-size:11px;color:var(--text-sub);margin-top:4px;">Budget harian yang dialokasikan untuk riset produk ini</div>
+        </div>
+        <div class="modal-field">
+          <label>Catatan untuk Advertiser</label>
+          <textarea id="rpi-catatan" class="form-input" rows="3"
+            placeholder="Info tambahan: durasi riset, target audience, catatan strategi, dll (opsional)"
+            style="resize:vertical;font-size:13px;line-height:1.6;"></textarea>
+        </div>
+        <div style="display:flex;gap:10px;">
+          <button class="btn btn-outline" style="flex:1;" onclick="closeModal('modal-riset-proses')">Batal</button>
+          <button class="btn" style="flex:1;background:#fee2e2;color:#991b1b;border:1.5px solid #fca5a5;" onclick="showRisetRejectForm()">❌ Tolak</button>
+          <button class="btn btn-success" style="flex:2;" id="rpi-approve-btn" onclick="approveRisetProduk()">✅ Approve & Siapkan Budget</button>
+        </div>
+      </div>
+
+      <!-- Form tolak (hidden by default) -->
+      <div id="rpi-reject-wrap" style="display:none;">
+        <div class="modal-field">
+          <label>Alasan Penolakan <span style="color:var(--danger)">*</span></label>
+          <textarea id="rpi-reject-catatan" class="form-input" rows="3" placeholder="Contoh: Produk ini sudah pernah diriset, budget belum tersedia, dll..." style="resize:vertical;"></textarea>
+        </div>
+        <div style="display:flex;gap:10px;margin-top:8px;">
+          <button class="btn btn-outline" style="flex:1;" onclick="hideRisetRejectForm()">Kembali</button>
+          <button class="btn btn-danger" style="flex:2;" id="rpi-reject-btn" onclick="rejectRisetProduk()">❌ Konfirmasi Tolak</button>
+        </div>
+      </div>
+
+      <div id="rpi-err" style="font-size:12px;color:var(--danger);display:none;margin-top:8px;"></div>
+    </div>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script type="module">
   import { requireAuth, renderUserInfo, getProfile } from './js/auth.js';
@@ -957,6 +1058,10 @@
       document.getElementById('akun-pro-form-wrap').style.display = 'none';
       document.getElementById('akun-pro-manage-wrap').style.display = 'block';
       document.getElementById('ap-list-title').textContent = 'Semua Request Akun Pro';
+      // Riset Produk: admin view
+      document.getElementById('riset-form-wrap').style.display = 'none';
+      document.getElementById('riset-admin-info').style.display = 'block';
+      document.getElementById('rp-list-title').textContent = 'Semua Request Riset Produk';
       document.getElementById('status-filter').style.display = 'block';
       // Inject tab ACC Finance (admin only)
       const tabsEl = document.getElementById('topup-tabs');
@@ -1940,6 +2045,10 @@
       else loadAkunProDropdown();
       akunProPage = 0;
       loadAkunProList();
+    }
+    if (tab === 'riset-produk') {
+      risetProdukPage = 0;
+      loadRisetProdukList();
     }
   };
 
@@ -3172,6 +3281,280 @@
       showToast('Request akun pro ditolak.', 'error');
       closeModal('modal-akun-pro-info');
       loadAkunProList();
+    } catch (e) {
+      errEl.textContent = 'Error: ' + e.message;
+      errEl.style.display = 'block';
+    } finally {
+      btn.disabled = false; btn.textContent = '❌ Konfirmasi Tolak';
+    }
+  };
+
+  // ══════════════════════════════════════════════════
+  // ══ RISET PRODUK ══
+  // ══════════════════════════════════════════════════
+  let risetProdukPage = 0;
+  let risetProdukTotal = 0;
+  const RISET_PAGE_SIZE = 10;
+
+  // Format budget input
+  const rpBudgetEl = document.getElementById('rp-budget');
+  if (rpBudgetEl) {
+    rpBudgetEl.addEventListener('input', function() {
+      const raw = this.value.replace(/\D/g, '');
+      this.value = raw ? parseInt(raw).toLocaleString('id-ID') : '';
+    });
+  }
+
+  function parseBudgetVal(str) {
+    if (!str) return null;
+    return parseInt(String(str).replace(/\./g, '').replace(/\D/g, '')) || null;
+  }
+
+  window.submitRisetProduk = async function() {
+    const nama = document.getElementById('rp-nama').value.trim();
+    const link = document.getElementById('rp-link').value.trim();
+    const alasan = document.getElementById('rp-alasan').value.trim();
+    const budgetRaw = document.getElementById('rp-budget').value.trim();
+    const budget = parseBudgetVal(budgetRaw);
+    const errEl = document.getElementById('rp-err');
+    errEl.style.display = 'none';
+
+    if (!nama) { errEl.textContent = 'Nama produk wajib diisi.'; errEl.style.display = 'block'; return; }
+    if (!alasan) { errEl.textContent = 'Alasan / target riset wajib diisi.'; errEl.style.display = 'block'; return; }
+
+    const btn = document.getElementById('rp-submit');
+    btn.disabled = true; btn.textContent = 'Mengirim...';
+
+    try {
+      const { data: { user } } = await sb.auth.getUser();
+      const { data, error } = await sb.from('riset_produk_requests').insert({
+        user_id: user.id,
+        user_name: currentProfile?.name || user.email,
+        nama_produk: nama,
+        link_referensi: link || null,
+        alasan,
+        estimasi_budget: budget,
+        status: 'pending'
+      }).select().single();
+      if (error) throw new Error(error.message);
+
+      // WA notif ke admin
+      await fetch('/api/notify-wa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'notify_riset_produk_request', user_name: data.user_name, nama_produk: nama, alasan, estimasi_budget: budget })
+      }).catch(() => {});
+
+      showToast('Request riset produk berhasil dikirim!', 'success');
+      document.getElementById('rp-nama').value = '';
+      document.getElementById('rp-link').value = '';
+      document.getElementById('rp-alasan').value = '';
+      document.getElementById('rp-budget').value = '';
+      loadRisetProdukList();
+    } catch (e) {
+      errEl.textContent = 'Error: ' + e.message;
+      errEl.style.display = 'block';
+    } finally {
+      btn.disabled = false; btn.textContent = 'Submit Request Riset';
+    }
+  };
+
+  async function loadRisetProdukList() {
+    const el = document.getElementById('rp-list');
+    el.innerHTML = '<div class="loading-state"><div class="spinner"></div></div>';
+    const isAdmin = ['admin','superadmin'].includes(currentProfile?.role);
+
+    const from = risetProdukPage * RISET_PAGE_SIZE;
+    const to   = from + RISET_PAGE_SIZE - 1;
+
+    let query = sb.from('riset_produk_requests')
+      .select('*', { count: 'exact' })
+      .order('created_at', { ascending: false })
+      .range(from, to);
+    if (!isAdmin) {
+      const { data: { user } } = await sb.auth.getUser();
+      query = query.eq('user_id', user.id);
+    }
+
+    const { data, error, count } = await query;
+    risetProdukTotal = count || 0;
+
+    if (error) { el.innerHTML = `<div class="empty-state">Error: ${error.message}</div>`; return; }
+    if (!data?.length) {
+      el.innerHTML = '<div class="empty-state"><div class="icon">🔬</div><div>Belum ada request riset produk</div></div>';
+      return;
+    }
+
+    const totalPages = Math.ceil(risetProdukTotal / RISET_PAGE_SIZE);
+
+    el.innerHTML = data.map(r => {
+      const statusMap = { pending: ['badge-pending', '⏳ Pending'], disetujui: ['badge-approved', '✅ Disetujui'], ditolak: ['badge-rejected', '❌ Ditolak'] };
+      const [badgeClass, badgeLabel] = statusMap[r.status] || ['badge-pending', r.status];
+      const tgl = new Date(r.created_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+      const namaEnc = encodeURIComponent(r.nama_produk || '');
+      const alasanEnc = encodeURIComponent(r.alasan || '');
+      const linkEnc = encodeURIComponent(r.link_referensi || '');
+      const userNameEnc = encodeURIComponent(r.user_name || '');
+
+      let chips = `<span class="chip">🔬 ${r.nama_produk}</span>`;
+      if (r.estimasi_budget) chips += `<span class="chip">💰 Rp ${parseInt(r.estimasi_budget).toLocaleString('id-ID')}</span>`;
+      if (r.link_referensi) chips += `<span class="chip"><a href="${r.link_referensi}" target="_blank" rel="noopener" style="color:#2563eb;text-decoration:none;">🔗 Link Produk</a></span>`;
+
+      // Info budget dari admin (saat disetujui)
+      let infoBlock = '';
+      if (r.status === 'disetujui' && r.budget_disiapkan) {
+        infoBlock = `
+          <div style="margin-top:12px;padding:14px 16px;background:#f0fdf4;border:1.5px solid #bbf7d0;border-radius:10px;">
+            <div style="font-size:12px;font-weight:700;color:#065f46;margin-bottom:8px;">✅ Riset Disetujui</div>
+            <div style="font-size:13px;color:var(--text);line-height:1.6;">
+              <div>💰 Budget disiapkan: <strong>Rp ${parseInt(r.budget_disiapkan).toLocaleString('id-ID')}</strong>/hari</div>
+              ${r.catatan_admin ? `<div style="margin-top:6px;color:var(--text-sub);">📝 ${r.catatan_admin}</div>` : ''}
+            </div>
+          </div>`;
+      }
+      if (r.status === 'ditolak' && r.catatan_admin) {
+        infoBlock = `
+          <div style="margin-top:10px;padding:10px 12px;background:#fee2e2;border:1px solid #fca5a5;border-radius:8px;font-size:12px;line-height:1.6;color:var(--text);">
+            <strong>📝 Alasan:</strong> ${r.catatan_admin}
+          </div>`;
+      }
+
+      return `<div class="req-card">
+        <div class="req-card-header">
+          <div>
+            ${isAdmin ? `<div style="font-weight:700;font-size:14px;">${r.user_name || '—'}</div>` : ''}
+            <div style="font-size:13px;font-weight:600;color:var(--text);${isAdmin ? 'margin-top:2px;' : ''}">${r.nama_produk}</div>
+            <div style="font-size:12px;color:var(--text-sub);margin-top:4px;">${tgl}</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:flex-start;flex-shrink:0;">
+            <span class="${badgeClass}">${badgeLabel}</span>
+            ${isAdmin && r.status === 'pending' ? `<button class="btn btn-outline btn-sm" onclick="openRisetProsesModal('${r.id}','${userNameEnc}','${namaEnc}','${alasanEnc}','${linkEnc}',${r.estimasi_budget || 0})">🔬 Proses</button>` : ''}
+          </div>
+        </div>
+        <div class="req-chips" style="margin-top:10px;">${chips}</div>
+        <div style="margin-top:8px;font-size:12px;color:var(--text-sub);line-height:1.5;">📝 ${r.alasan}</div>
+        ${infoBlock}
+      </div>`;
+    }).join('');
+
+    if (totalPages > 1) {
+      const info = `Halaman ${risetProdukPage + 1} dari ${totalPages} · ${risetProdukTotal} request`;
+      el.innerHTML += `<div style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;padding:12px 4px;border-top:1px solid var(--gray-2);">
+        <button class="btn btn-outline btn-sm" onclick="goRisetPage(${risetProdukPage - 1})" ${risetProdukPage === 0 ? 'disabled' : ''} style="min-width:80px;">← Sebelum</button>
+        <span style="font-size:12px;color:var(--text-sub);">${info}</span>
+        <button class="btn btn-outline btn-sm" onclick="goRisetPage(${risetProdukPage + 1})" ${risetProdukPage >= totalPages - 1 ? 'disabled' : ''} style="min-width:80px;">Berikutnya →</button>
+      </div>`;
+    }
+  }
+
+  window.goRisetPage = function(page) {
+    risetProdukPage = page;
+    loadRisetProdukList();
+    document.getElementById('rp-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  window.openRisetProsesModal = function(id, userNameEnc, namaEnc, alasanEnc, linkEnc, estBudget) {
+    const userName = decodeURIComponent(userNameEnc);
+    const nama = decodeURIComponent(namaEnc);
+    const alasan = decodeURIComponent(alasanEnc);
+    const link = decodeURIComponent(linkEnc);
+    document.getElementById('rpi-request-id').value = id;
+    document.getElementById('rpi-budget').value = estBudget ? parseInt(estBudget).toLocaleString('id-ID') : '';
+    document.getElementById('rpi-catatan').value = '';
+    document.getElementById('rpi-err').style.display = 'none';
+    document.getElementById('rpi-reject-wrap').style.display = 'none';
+    document.getElementById('rpi-approve-wrap').style.display = 'block';
+    document.getElementById('rpi-detail').innerHTML = `
+      <div style="font-weight:700;margin-bottom:4px;">${userName}</div>
+      <div>Produk: <strong>${nama}</strong></div>
+      ${link ? `<div style="margin-top:4px;">🔗 <a href="${link}" target="_blank" rel="noopener" style="color:#2563eb;">${link}</a></div>` : ''}
+      ${estBudget ? `<div style="margin-top:4px;">💰 Estimasi budget: Rp ${parseInt(estBudget).toLocaleString('id-ID')}/hari</div>` : ''}
+      <div style="margin-top:6px;color:var(--text-sub);line-height:1.5;">${alasan}</div>
+    `;
+    // Format budget input di modal
+    const rpiBudgetEl = document.getElementById('rpi-budget');
+    rpiBudgetEl.oninput = function() {
+      const raw = this.value.replace(/\D/g, '');
+      this.value = raw ? parseInt(raw).toLocaleString('id-ID') : '';
+    };
+    openModal('modal-riset-proses');
+  };
+
+  window.showRisetRejectForm = function() {
+    document.getElementById('rpi-approve-wrap').style.display = 'none';
+    document.getElementById('rpi-reject-wrap').style.display = 'block';
+  };
+
+  window.hideRisetRejectForm = function() {
+    document.getElementById('rpi-reject-wrap').style.display = 'none';
+    document.getElementById('rpi-approve-wrap').style.display = 'block';
+    document.getElementById('rpi-err').style.display = 'none';
+  };
+
+  window.approveRisetProduk = async function() {
+    const id = document.getElementById('rpi-request-id').value;
+    const budgetStr = document.getElementById('rpi-budget').value.trim();
+    const budget = parseBudgetVal(budgetStr);
+    const catatan = document.getElementById('rpi-catatan').value.trim();
+    const errEl = document.getElementById('rpi-err');
+    errEl.style.display = 'none';
+    if (!budget) { errEl.textContent = 'Budget yang disiapkan wajib diisi.'; errEl.style.display = 'block'; return; }
+
+    const btn = document.getElementById('rpi-approve-btn');
+    btn.disabled = true; btn.textContent = 'Memproses...';
+    try {
+      const { data: req, error: fetchErr } = await sb.from('riset_produk_requests').select('*').eq('id', id).single();
+      if (fetchErr) throw new Error(fetchErr.message);
+
+      const { error } = await sb.from('riset_produk_requests')
+        .update({ status: 'disetujui', budget_disiapkan: budget, catatan_admin: catatan || null, updated_at: new Date().toISOString() })
+        .eq('id', id);
+      if (error) throw new Error(error.message);
+
+      await fetch('/api/notify-wa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'notify_riset_produk_info', user_id: req.user_id, user_name: req.user_name, nama_produk: req.nama_produk, status: 'disetujui', budget, catatan })
+      }).catch(() => {});
+
+      showToast('Riset produk disetujui!', 'success');
+      closeModal('modal-riset-proses');
+      loadRisetProdukList();
+    } catch (e) {
+      errEl.textContent = 'Error: ' + e.message;
+      errEl.style.display = 'block';
+    } finally {
+      btn.disabled = false; btn.textContent = '✅ Approve & Siapkan Budget';
+    }
+  };
+
+  window.rejectRisetProduk = async function() {
+    const id = document.getElementById('rpi-request-id').value;
+    const catatan = document.getElementById('rpi-reject-catatan').value.trim();
+    const errEl = document.getElementById('rpi-err');
+    errEl.style.display = 'none';
+    if (!catatan) { errEl.textContent = 'Alasan penolakan wajib diisi.'; errEl.style.display = 'block'; return; }
+
+    const btn = document.getElementById('rpi-reject-btn');
+    btn.disabled = true; btn.textContent = 'Memproses...';
+    try {
+      const { data: req, error: fetchErr } = await sb.from('riset_produk_requests').select('*').eq('id', id).single();
+      if (fetchErr) throw new Error(fetchErr.message);
+
+      const { error } = await sb.from('riset_produk_requests')
+        .update({ status: 'ditolak', catatan_admin: catatan, updated_at: new Date().toISOString() })
+        .eq('id', id);
+      if (error) throw new Error(error.message);
+
+      await fetch('/api/notify-wa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'notify_riset_produk_info', user_id: req.user_id, user_name: req.user_name, nama_produk: req.nama_produk, status: 'ditolak', catatan })
+      }).catch(() => {});
+
+      showToast('Request riset produk ditolak.', 'error');
+      closeModal('modal-riset-proses');
+      loadRisetProdukList();
     } catch (e) {
       errEl.textContent = 'Error: ' + e.message;
       errEl.style.display = 'block';
