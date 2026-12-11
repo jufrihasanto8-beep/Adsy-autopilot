@@ -2685,10 +2685,13 @@
     const startLastMonth = Date.UTC(y, m - 1, 1) - WIB;
 
     // Ambil semua approved (hitung di client, pakai updated_at = waktu approve)
-    const { data } = await sb.from('topup_requests')
+    const { data, error: sumErr } = await sb.from('topup_requests')
       .select('nominal_disetujui, nominal_request, updated_at')
       .eq('status', 'approved')
       .limit(10000);
+
+    if (sumErr) console.error('loadSummary error:', sumErr);
+    console.log('loadSummary rows:', data?.length, 'startToday:', new Date(startToday).toISOString(), 'startTomorrow:', new Date(startTomorrow).toISOString());
 
     let today = 0, yesterday = 0, thisMonth = 0, lastMonth = 0, total = 0;
     (data || []).forEach(r => {
@@ -2700,6 +2703,10 @@
       if (ts >= startThisMonth)                         thisMonth += n;
       if (ts >= startLastMonth && ts < startThisMonth)  lastMonth += n;
     });
+    if (today === 0 && data?.length) {
+      const sampel = data.filter(r => { const t = new Date(r.updated_at).getTime(); return t >= startToday && t < startTomorrow; });
+      console.log('Hari ini matched:', sampel.length, 'contoh updated_at:', data.slice(0,3).map(r => r.updated_at));
+    }
 
     document.getElementById('sum-today').textContent     = fmtRp(today);
     document.getElementById('sum-yesterday').textContent = fmtRp(yesterday);
