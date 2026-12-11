@@ -2686,15 +2686,14 @@
 
     // Ambil semua approved (hitung di client, pakai updated_at = waktu approve)
     const { data } = await sb.from('topup_requests')
-      .select('nominal_disetujui, updated_at')
+      .select('nominal_disetujui, nominal_request, updated_at')
       .eq('status', 'approved')
-      .not('nominal_disetujui', 'is', null)
       .limit(10000);
 
     let today = 0, yesterday = 0, thisMonth = 0, lastMonth = 0, total = 0;
     (data || []).forEach(r => {
       const ts = new Date(r.updated_at).getTime();
-      const n = Number(r.nominal_disetujui) || 0;
+      const n = Number(r.nominal_disetujui ?? r.nominal_request) || 0;
       total += n;
       if (ts >= startToday     && ts < startTomorrow)  today += n;
       if (ts >= startYesterday && ts < startToday)      yesterday += n;
