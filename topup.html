@@ -2705,7 +2705,7 @@
       let all = [], from = 0;
       while (true) {
         let q = sb.from('topup_requests')
-          .select('nominal_disetujui, nominal_request, user_name')
+          .select('nominal_disetujui, nominal_request, user_name, ad_account_name, topup_time, updated_at, created_at')
           .eq('status', 'approved')
           .range(from, from + PAGE - 1);
         if (extraFilters) q = extraFilters(q);
@@ -2804,16 +2804,19 @@
     const perUser = {};
     rows.forEach(r => {
       const name = r.user_name || '—';
-      if (!perUser[name]) perUser[name] = { total: 0, count: 0 };
+      if (!perUser[name]) perUser[name] = { total: 0, count: 0, rows: [] };
       perUser[name].total += Number(r.nominal_disetujui ?? r.nominal_request) || 0;
       perUser[name].count++;
+      perUser[name].rows.push(r);
     });
     const sorted = Object.entries(perUser).sort((a, b) => b[1].total - a[1].total);
     const grandTotal = sorted.reduce((s, [, d]) => s + d.total, 0);
+    // Simpan untuk detail klik
+    window._perUserSorted = sorted;
     const el = document.getElementById('summary-per-user-list');
     if (sorted.length) {
       el.innerHTML = sorted.map(([name, d], i) => `
-        <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border);">
+        <div onclick="window._showPerUserDetail(${i})" style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border);cursor:pointer;border-radius:6px;padding-left:4px;padding-right:4px;transition:background .15s;" onmouseover="this.style.background='var(--bg-hover,rgba(0,0,0,.03))'" onmouseout="this.style.background=''">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
             <span style="font-size:12px;color:var(--text-sub);font-weight:700;min-width:22px;">${i + 1}</span>
             <div>
@@ -2821,15 +2824,52 @@
               <div style="font-size:11px;color:var(--text-sub);">${d.count}x topup</div>
             </div>
           </div>
-          <div style="font-weight:700;font-size:14px;color:#065f46;flex-shrink:0;">${fmtRp(d.total)}</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+            <span style="font-weight:700;font-size:14px;color:#065f46;">${fmtRp(d.total)}</span>
+            <span style="font-size:12px;color:var(--text-sub);">›</span>
+          </div>
         </div>`).join('')
-        + `<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 0;margin-top:4px;background:var(--bg-elevated,var(--bg));border-radius:8px;padding-left:8px;padding-right:8px;">
+        + `<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 8px;margin-top:4px;background:var(--bg-elevated,var(--bg));border-radius:8px;">
             <span style="font-weight:700;font-size:13px;color:var(--text);">Total (${sorted.length} user)</span>
             <span style="font-weight:800;font-size:16px;color:var(--primary);">${fmtRp(grandTotal)}</span>
           </div>`;
     } else {
       el.innerHTML = '<div style="padding:24px 0;font-size:13px;color:var(--text-sub);text-align:center;">Belum ada transaksi periode ini</div>';
     }
+  };
+
+  // Detail transaksi per user (expand inline)
+  window._showPerUserDetail = function(idx) {
+    const [name, d] = window._perUserSorted[idx];
+    const fmtRp = n => 'Rp ' + Number(n).toLocaleString('id-ID');
+    const detailRows = d.rows.sort((a, b) => new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at));
+    const html = detailRows.map(r => {
+      const nominal = Number(r.nominal_disetujui ?? r.nominal_request) || 0;
+      const tgl = new Date(r.updated_at || r.created_at).toLocaleString('id-ID', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit', timeZone:'Asia/Jakarta' });
+      const waktu = r.topup_time === 'sore' ? '🌆' : '🌅';
+      return `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);">
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:12px;color:var(--text-sub);">${waktu} ${tgl}</div>
+          <div style="font-size:12px;color:var(--text-sub);margin-top:2px;">${r.ad_account_name || '—'}</div>
+        </div>
+        <div style="font-weight:700;font-size:13px;color:#065f46;flex-shrink:0;">${fmtRp(nominal)}</div>
+      </div>`;
+    }).join('');
+
+    openModal(`
+      <div style="max-width:480px;margin:0 auto;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
+          <div>
+            <div style="font-size:16px;font-weight:700;color:var(--text);">👤 ${name}</div>
+            <div style="font-size:12px;color:var(--text-sub);">${d.count}x topup · Total: ${fmtRp(d.total)}</div>
+          </div>
+          <button onclick="closeModal()" style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--text-sub);">✕</button>
+        </div>
+        <div style="max-height:60vh;overflow-y:auto;">
+          ${html}
+        </div>
+      </div>
+    `);
   };
 
   window.openTopupLightbox = function(src) {
