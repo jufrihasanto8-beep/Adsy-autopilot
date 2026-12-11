@@ -377,6 +377,7 @@
 
         <div class="card">
           <div class="card-title" style="margin-bottom:14px;">✅ Transaksi Berhasil</div>
+          <div id="summary-per-user" style="margin-bottom:12px;"></div>
           <div id="summary-pending">
             <div class="loading-state"><div class="spinner"></div></div>
           </div>
@@ -2690,7 +2691,7 @@
       let all = [], from = 0;
       while (true) {
         let q = sb.from('topup_requests')
-          .select('nominal_disetujui, nominal_request')
+          .select('nominal_disetujui, nominal_request, user_name')
           .eq('status', 'approved')
           .range(from, from + PAGE - 1);
         if (extraFilters) q = extraFilters(q);
@@ -2730,6 +2731,75 @@
     document.getElementById('sum-month').textContent     = fmtRp(thisMonth);
     document.getElementById('sum-lastmonth').textContent = fmtRp(lastMonth);
     document.getElementById('sum-total').textContent     = fmtRp(total);
+
+    // Per-user breakdown dengan filter periode
+    const perUserDatasets = {
+      'today': todayRows,
+      'yesterday': yesterdayRows,
+      'month': thisMonthRows,
+      'lastmonth': lastMonthRows,
+      'total': totalRows
+    };
+    const perUserLabels = {
+      'today': 'Hari Ini',
+      'yesterday': 'Kemarin',
+      'month': 'Bulan Ini',
+      'lastmonth': 'Bulan Lalu',
+      'total': 'Total All-Time'
+    };
+    // Simpan ke window supaya bisa diakses dari dropdown onchange
+    window._perUserDatasets = perUserDatasets;
+    window._perUserLabels = perUserLabels;
+    window._renderPerUser = function(period) {
+      const rows = window._perUserDatasets[period] || [];
+      const label = window._perUserLabels[period] || '';
+      const perUser = {};
+      rows.forEach(r => {
+        const name = r.user_name || '—';
+        if (!perUser[name]) perUser[name] = { total: 0, count: 0 };
+        perUser[name].total += Number(r.nominal_disetujui ?? r.nominal_request) || 0;
+        perUser[name].count++;
+      });
+      const sorted = Object.entries(perUser).sort((a, b) => b[1].total - a[1].total);
+      const grandTotal = sorted.reduce((s, [, d]) => s + d.total, 0);
+      const el = document.getElementById('summary-per-user-list');
+      if (sorted.length) {
+        el.innerHTML = sorted.map(([name, d]) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);">
+            <div style="min-width:0;flex:1;">
+              <span style="font-weight:600;font-size:13px;">${name}</span>
+              <span style="font-size:11px;color:var(--text-sub);margin-left:6px;">${d.count}x topup</span>
+            </div>
+            <div style="font-weight:700;font-size:14px;color:#065f46;flex-shrink:0;">Rp ${d.total.toLocaleString('id-ID')}</div>
+          </div>`).join('')
+          + `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;margin-top:2px;">
+              <span style="font-weight:700;font-size:13px;color:var(--text);">Total (${sorted.length} user)</span>
+              <span style="font-weight:800;font-size:15px;color:var(--primary);">Rp ${grandTotal.toLocaleString('id-ID')}</span>
+            </div>`;
+      } else {
+        el.innerHTML = '<div style="padding:12px 0;font-size:13px;color:var(--text-sub);text-align:center;">Belum ada transaksi</div>';
+      }
+    };
+
+    const userBreakdownEl = document.getElementById('summary-per-user');
+    userBreakdownEl.innerHTML = `
+      <div onclick="var list=document.getElementById('summary-per-user-body');list.style.display=list.style.display==='none'?'block':'none';this.querySelector('.chevron').textContent=list.style.display==='none'?'▸':'▾'" style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:10px 0;">
+        <span style="font-size:13px;font-weight:700;color:var(--text);">👤 Per User</span>
+        <span class="chevron" style="font-size:12px;color:var(--text-sub);">▾</span>
+      </div>
+      <div id="summary-per-user-body">
+        <div style="margin-bottom:10px;">
+          <select onchange="window._renderPerUser(this.value)" id="per-user-period" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);font-size:12px;background:var(--bg);color:var(--text);cursor:pointer;">
+            <option value="today">📅 Hari Ini</option>
+            <option value="yesterday">🕐 Kemarin</option>
+            <option value="month" selected>🗓️ Bulan Ini</option>
+            <option value="lastmonth">⏮️ Bulan Lalu</option>
+            <option value="total">💰 Total All-Time</option>
+          </select>
+        </div>
+        <div id="summary-per-user-list"></div>
+      </div>`;
+    window._renderPerUser('month');
 
     // Transaksi berhasil (approved) dengan pagination
     const from = summaryPage * SUMMARY_PAGE_SIZE;
