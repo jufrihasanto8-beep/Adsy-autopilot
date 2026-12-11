@@ -2684,29 +2684,46 @@
     const startThisMonth = Date.UTC(y, m, 1)     - WIB;
     const startLastMonth = Date.UTC(y, m - 1, 1) - WIB;
 
-    // Ambil semua approved (hitung di client, pakai updated_at = waktu approve)
-    const { data, error: sumErr } = await sb.from('topup_requests')
-      .select('nominal_disetujui, nominal_request, updated_at')
-      .eq('status', 'approved')
-      .limit(10000);
-
-    if (sumErr) console.error('loadSummary error:', sumErr);
-    console.log('loadSummary rows:', data?.length, 'startToday:', new Date(startToday).toISOString(), 'startTomorrow:', new Date(startTomorrow).toISOString());
-
-    let today = 0, yesterday = 0, thisMonth = 0, lastMonth = 0, total = 0;
-    (data || []).forEach(r => {
-      const ts = new Date(r.updated_at).getTime();
-      const n = Number(r.nominal_disetujui ?? r.nominal_request) || 0;
-      total += n;
-      if (ts >= startToday     && ts < startTomorrow)  today += n;
-      if (ts >= startYesterday && ts < startToday)      yesterday += n;
-      if (ts >= startThisMonth)                         thisMonth += n;
-      if (ts >= startLastMonth && ts < startThisMonth)  lastMonth += n;
-    });
-    if (today === 0 && data?.length) {
-      const sampel = data.filter(r => { const t = new Date(r.updated_at).getTime(); return t >= startToday && t < startTomorrow; });
-      console.log('Hari ini matched:', sampel.length, 'contoh updated_at:', data.slice(0,3).map(r => r.updated_at));
+    // Helper: fetch semua rows dengan pagination (bypass Supabase 1000 row limit)
+    async function fetchAllApproved(extraFilters) {
+      const PAGE = 1000;
+      let all = [], from = 0;
+      while (true) {
+        let q = sb.from('topup_requests')
+          .select('nominal_disetujui, nominal_request')
+          .eq('status', 'approved')
+          .range(from, from + PAGE - 1);
+        if (extraFilters) q = extraFilters(q);
+        const { data, error } = await q;
+        if (error || !data?.length) break;
+        all = all.concat(data);
+        if (data.length < PAGE) break;
+        from += PAGE;
+      }
+      return all;
     }
+    const sumRows = rows => rows.reduce((s, r) => s + (Number(r.nominal_disetujui ?? r.nominal_request) || 0), 0);
+
+    const isoToday      = new Date(startToday).toISOString();
+    const isoTomorrow   = new Date(startTomorrow).toISOString();
+    const isoYesterday  = new Date(startYesterday).toISOString();
+    const isoThisMonth  = new Date(startThisMonth).toISOString();
+    const isoLastMonth  = new Date(startLastMonth).toISOString();
+
+    // Fetch per periode secara parallel
+    const [todayRows, yesterdayRows, thisMonthRows, lastMonthRows, totalRows] = await Promise.all([
+      fetchAllApproved(q => q.gte('updated_at', isoToday).lt('updated_at', isoTomorrow)),
+      fetchAllApproved(q => q.gte('updated_at', isoYesterday).lt('updated_at', isoToday)),
+      fetchAllApproved(q => q.gte('updated_at', isoThisMonth)),
+      fetchAllApproved(q => q.gte('updated_at', isoLastMonth).lt('updated_at', isoThisMonth)),
+      fetchAllApproved()
+    ]);
+
+    const today = sumRows(todayRows);
+    const yesterday = sumRows(yesterdayRows);
+    const thisMonth = sumRows(thisMonthRows);
+    const lastMonth = sumRows(lastMonthRows);
+    const total = sumRows(totalRows);
 
     document.getElementById('sum-today').textContent     = fmtRp(today);
     document.getElementById('sum-yesterday').textContent = fmtRp(yesterday);
