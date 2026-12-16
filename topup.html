@@ -2596,23 +2596,54 @@
     openModal('modal-approve');
   };
 
-  window.doApprove = async function() {
-    const nominal = parseInt(document.getElementById('modal-nominal').value.replace(/\D/g, '')) || 0;
-    const catatan = document.getElementById('modal-catatan')?.value.trim() || '';
-    if (!nominal) { showToast('Masukkan nominal yang disetujui', 'warning'); return; }
-
+  // Panggil /api/notify-wa dengan batas waktu; selalu balikin { ok, error?, warn?, already?, message? }
+  async function callApproveApi(payload) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 20000);
     try {
       const r = await fetch('/api/notify-wa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'approve_topup', id: approveTarget.id, token: await getApproveToken(approveTarget.id), nominal_disetujui: nominal, catatan })
+        body: JSON.stringify(payload),
+        signal: ctrl.signal
       });
-      const d = await r.json();
-      if (!d.ok) throw new Error(d.error);
-      showToast('Request disetujui!', 'success');
+      try { return await r.json(); }
+      catch (_) { return { ok: false, error: `Server lagi lambat atau gangguan (HTTP ${r.status}), coba lagi sebentar.` }; }
+    } catch (e) {
+      return { ok: false, error: e.name === 'AbortError' ? 'Server tidak merespons, coba lagi sebentar.' : 'Koneksi gagal: ' + e.message };
+    } finally { clearTimeout(t); }
+  }
+
+  let approveBusy = false;
+  window.doApprove = async function() {
+    if (approveBusy) return;
+    const nominal = parseInt(document.getElementById('modal-nominal').value.replace(/\D/g, '')) || 0;
+    const catatan = document.getElementById('modal-catatan')?.value.trim() || '';
+    if (!nominal) { showToast('Masukkan nominal yang disetujui', 'warning'); return; }
+
+    const btn = document.querySelector('#modal-approve .btn-success');
+    const btnRej = document.querySelector('#modal-approve .btn-danger');
+    const label = btn ? btn.textContent : '';
+    approveBusy = true;
+    if (btn) { btn.disabled = true; btn.textContent = 'Memproses...'; }
+    if (btnRej) btnRej.disabled = true;
+
+    try {
+      const token = await getApproveToken(approveTarget.id);
+      const d = await callApproveApi({ action: 'approve_topup', id: approveTarget.id, token, nominal_disetujui: nominal, catatan });
+      if (!d.ok) throw new Error(d.error || 'Gagal approve');
+      if (d.already) showToast(d.message || 'Request ini sudah disetujui sebelumnya.', 'success');
+      else showToast('Request disetujui!', 'success');
+      if (d.warn) showToast(d.warn, 'warning', 8000);
       closeModal('modal-approve');
       loadHistory();
-    } catch (e) { showToast('Error: ' + e.message, 'error'); }
+    } catch (e) {
+      showToast('Error: ' + e.message, 'error', 6000);
+    } finally {
+      approveBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = label; }
+      if (btnRej) btnRej.disabled = false;
+    }
   };
 
   window.deleteTopupRequest = async function(id) {
@@ -2644,25 +2675,24 @@
     const btn = document.querySelector('#modal-reject .btn-danger');
     btn.disabled = true; btn.textContent = 'Memproses...';
     try {
-      const r = await fetch('/api/notify-wa', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'approve_topup', id: approveTarget.id, token: await getApproveToken(approveTarget.id), reject: true, catatan })
-      });
-      const d = await r.json();
-      if (!d.ok) throw new Error(d.error);
-      showToast('Request ditolak.', 'error');
+      const token = await getApproveToken(approveTarget.id);
+      const d = await callApproveApi({ action: 'approve_topup', id: approveTarget.id, token, reject: true, catatan });
+      if (!d.ok) throw new Error(d.error || 'Gagal tolak');
+      showToast(d.already ? (d.message || 'Request ini sudah ditolak sebelumnya.') : 'Request ditolak.', 'error');
+      if (d.warn) showToast(d.warn, 'warning', 8000);
       closeModal('modal-reject');
       loadHistory();
     } catch (e) {
-      showToast('Error: ' + e.message, 'error');
+      showToast('Error: ' + e.message, 'error', 6000);
       btn.disabled = false; btn.textContent = '❌ Konfirmasi Tolak';
     }
   };
 
   async function getApproveToken(id) {
-    const { data } = await sb.from('topup_requests').select('approve_token').eq('id', id).single();
-    return data?.approve_token;
+    const { data, error } = await sb.from('topup_requests').select('approve_token').eq('id', id).maybeSingle();
+    if (error) throw new Error('Koneksi ke database lagi gangguan, coba lagi sebentar ya.');
+    if (!data?.approve_token) throw new Error('Request tidak ditemukan.');
+    return data.approve_token;
   }
 
   // ── Helpers ──
