@@ -5,6 +5,55 @@ import { createClient } from '@supabase/supabase-js';
 
 const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 
+// ── Client Supabase "tahan gangguan" untuk alur approve / konfirmasi top up ──
+// Tiap panggilan dibatasi waktu (gagal cepat, tidak menggantung sampai Vercel timeout),
+// dan dicoba ulang kalau gangguannya sementara (522/5xx, koneksi putus, timeout).
+// Penulisan (PATCH/POST/DELETE) hanya dicoba ulang kalau jelas belum sampai ke database
+// (521/522/523 atau koneksi gagal dibuka), supaya tidak dobel.
+const DB_TIMEOUT_MS = 4000;
+const DB_MAX_ATTEMPTS = 2;
+const RETRY_STATUS_READ = new Set([500, 502, 503, 504, 520, 521, 522, 523, 524]);
+const RETRY_STATUS_WRITE = new Set([521, 522, 523]);
+const RETRY_NET_CODES_WRITE = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function resilientFetch(input, init = {}) {
+  const method = String(init.method || 'GET').toUpperCase();
+  const isRead = method === 'GET' || method === 'HEAD';
+  let lastErr;
+  for (let attempt = 1; attempt <= DB_MAX_ATTEMPTS; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(new Error('timeout')), DB_TIMEOUT_MS);
+    const outer = init.signal;
+    const onOuterAbort = () => ctrl.abort(outer.reason);
+    if (outer) { if (outer.aborted) ctrl.abort(outer.reason); else outer.addEventListener('abort', onOuterAbort, { once: true }); }
+    try {
+      const res = await fetch(input, { ...init, signal: ctrl.signal });
+      const retryable = isRead ? RETRY_STATUS_READ.has(res.status) : RETRY_STATUS_WRITE.has(res.status);
+      if (retryable && attempt < DB_MAX_ATTEMPTS) { await sleep(300 * attempt); continue; }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (outer?.aborted) throw err;
+      const code = err?.cause?.code || err?.code;
+      const retryable = isRead || RETRY_NET_CODES_WRITE.has(code);
+      if (!retryable || attempt >= DB_MAX_ATTEMPTS) throw err;
+      await sleep(300 * attempt);
+    } finally {
+      clearTimeout(timer);
+      if (outer) outer.removeEventListener('abort', onOuterAbort);
+    }
+  }
+  throw lastErr;
+}
+
+const sbSafe = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, {
+  auth: { persistSession: false, autoRefreshToken: false },
+  global: { fetch: resilientFetch }
+});
+
+const DB_DOWN_MSG = 'Koneksi ke database lagi gangguan, coba lagi sebentar ya.';
+
 // ── HTML helpers untuk approve page ──
 const htmlPage = (icon, title, msg, color) => `<!DOCTYPE html>
 <html lang="id">
@@ -138,56 +187,68 @@ const htmlConfirm = (r, id, token) => {
   <div class="note">Setelah approve, notifikasi WA otomatis dikirim ke advertiser.</div>
 </div>
 <script>
-  async function handleSubmit(e) {
-    e.preventDefault();
-    const btn = document.getElementById('btn-approve');
-    btn.disabled = true; btn.textContent = 'Memproses...';
-
-    const raw = document.getElementById('inp-nominal').value.replace(/[^0-9]/g, '');
-    const catatan = e.target.catatan.value;
-
+  let busy = false;
+  // Kirim ke server dengan batas waktu; hasil selalu { ok, error?, warn?, already? }
+  async function callApi(payload) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 20000);
     try {
       const r = await fetch('/api/notify-wa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'approve_topup', id: '${id}', token: '${token}', nominal_disetujui: Number(raw), catatan })
+        body: JSON.stringify(payload),
+        signal: ctrl.signal
       });
-      const d = await r.json();
-      if (d.ok) {
-        document.querySelector('.card').innerHTML = '<div style="text-align:center;padding:40px 0"><div style="font-size:56px">✅</div><h1 style="font-size:20px;color:#10b981;margin:16px 0 8px">Disetujui!</h1><p style="color:#64748b;font-size:14px">Notifikasi sudah dikirim ke advertiser.</p></div>';
-      } else {
-        alert('Error: ' + (d.error || 'Gagal approve'));
-        btn.disabled = false; btn.textContent = '✅ Approve Sekarang';
-      }
-    } catch(err) {
-      alert('Error: ' + err.message);
-      btn.disabled = false; btn.textContent = '✅ Approve Sekarang';
+      let d;
+      try { d = await r.json(); } catch (_) { d = { ok: false, error: 'Server lagi lambat atau gangguan (HTTP ' + r.status + '), coba lagi sebentar.' }; }
+      return d;
+    } catch (err) {
+      return { ok: false, error: err.name === 'AbortError' ? 'Server tidak merespons, coba lagi sebentar.' : 'Koneksi gagal: ' + err.message };
+    } finally { clearTimeout(t); }
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    if (busy) return;
+    busy = true;
+    const btn = document.getElementById('btn-approve');
+    const btnRej = document.getElementById('btn-reject');
+    btn.disabled = true; btnRej.disabled = true; btn.textContent = 'Memproses...';
+
+    const raw = document.getElementById('inp-nominal').value.replace(/[^0-9]/g, '');
+    const catatan = e.target.catatan.value;
+
+    const d = await callApi({ action: 'approve_topup', id: '${id}', token: '${token}', nominal_disetujui: Number(raw), catatan });
+    if (d.ok) {
+      const msg = d.already ? 'Request ini sudah disetujui sebelumnya.' : (d.warn ? 'Disetujui, tapi: ' + d.warn : 'Notifikasi sudah dikirim ke advertiser.');
+      document.querySelector('.card').innerHTML = '<div style="text-align:center;padding:40px 0"><div style="font-size:56px">✅</div><h1 style="font-size:20px;color:#10b981;margin:16px 0 8px">Disetujui!</h1><p style="color:#64748b;font-size:14px"></p></div>';
+      document.querySelector('.card p').textContent = msg;
+    } else {
+      alert(d.error || 'Gagal approve');
+      busy = false;
+      btn.disabled = false; btnRej.disabled = false; btn.textContent = '✅ Approve Sekarang';
     }
   }
 
   async function handleReject(e) {
     e.preventDefault();
+    if (busy) return;
     if (!confirm('Yakin mau tolak request top up ini?')) return;
     const catatan = prompt('Alasan penolakan (opsional):') || '';
+    busy = true;
     const btn = document.getElementById('btn-reject');
-    btn.disabled = true; btn.textContent = 'Memproses...';
+    const btnApp = document.getElementById('btn-approve');
+    btn.disabled = true; btnApp.disabled = true; btn.textContent = 'Memproses...';
 
-    try {
-      const r = await fetch('/api/notify-wa', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'approve_topup', id: '${id}', token: '${token}', reject: true, catatan })
-      });
-      const d = await r.json();
-      if (d.ok) {
-        document.querySelector('.card').innerHTML = '<div style="text-align:center;padding:40px 0"><div style="font-size:56px">❌</div><h1 style="font-size:20px;color:#ef4444;margin:16px 0 8px">Ditolak</h1><p style="color:#64748b;font-size:14px">Request top up sudah ditolak.</p></div>';
-      } else {
-        alert('Error: ' + (d.error || 'Gagal tolak'));
-        btn.disabled = false; btn.textContent = '❌ Tolak Request';
-      }
-    } catch(err) {
-      alert(err.message);
-      btn.disabled = false; btn.textContent = '❌ Tolak Request';
+    const d = await callApi({ action: 'approve_topup', id: '${id}', token: '${token}', reject: true, catatan });
+    if (d.ok) {
+      const msg = d.already ? 'Request ini sudah ditolak sebelumnya.' : 'Request top up sudah ditolak.';
+      document.querySelector('.card').innerHTML = '<div style="text-align:center;padding:40px 0"><div style="font-size:56px">❌</div><h1 style="font-size:20px;color:#ef4444;margin:16px 0 8px">Ditolak</h1><p style="color:#64748b;font-size:14px"></p></div>';
+      document.querySelector('.card p').textContent = msg;
+    } else {
+      alert(d.error || 'Gagal tolak');
+      busy = false;
+      btn.disabled = false; btnApp.disabled = false; btn.textContent = '❌ Tolak Request';
     }
   }
 </script>
@@ -252,9 +313,10 @@ export default async function handler(req, res) {
 
     // ── GET confirm_selow: halaman konfirmasi transfer Selow.id ──
     if (action === 'confirm_selow') {
-      const { data: rows } = await sb.from('topup_requests')
-        .select('*, products(name)').eq('id', id).eq('approve_token', token).single();
+      const { data: rows, error: selErr } = await sbSafe.from('topup_requests')
+        .select('*, products(name)').eq('id', id).eq('approve_token', token).maybeSingle();
       res.setHeader('Content-Type', 'text/html');
+      if (selErr) return res.status(503).send(htmlPage('⏳', 'Server Lagi Gangguan', DB_DOWN_MSG + ' Muat ulang halaman ini sebentar lagi.', '#f59e0b'));
       if (!rows) return res.status(404).send(htmlPage('🔗', 'Link Tidak Valid', 'Request tidak ditemukan atau token salah.', '#ef4444'));
       if (rows.finance_acc) return res.send(htmlPage('✅', 'Sudah Dikonfirmasi', `Transfer dari <strong>${rows.user_name}</strong> sudah pernah dikonfirmasi.`, '#10b981'));
 
@@ -263,9 +325,9 @@ export default async function handler(req, res) {
       // Ambil info kartu dari topup_ad_accounts → linebank_cards
       let cardLine = '';
       if (rows.topup_ad_account_id) {
-        const { data: acc } = await sb.from('topup_ad_accounts').select('linebank_card_id').eq('id', rows.topup_ad_account_id).single();
+        const { data: acc } = await sbSafe.from('topup_ad_accounts').select('linebank_card_id').eq('id', rows.topup_ad_account_id).maybeSingle();
         if (acc?.linebank_card_id) {
-          const { data: card } = await sb.from('linebank_cards').select('label, nomor_kartu').eq('id', acc.linebank_card_id).single();
+          const { data: card } = await sbSafe.from('linebank_cards').select('label, nomor_kartu').eq('id', acc.linebank_card_id).maybeSingle();
           if (card) cardLine = `<div class="row"><span class="lbl">💳 Kartu</span><span class="val">${card.label || '-'}${card.nomor_kartu ? ' · ····' + card.nomor_kartu.replace(/\s/g,'').slice(-4) : ''}</span></div>`;
         }
       }
@@ -290,16 +352,24 @@ export default async function handler(req, res) {
   <div class="note" id="note">Tekan tombol setelah share saldo berhasil.</div>
 </div>
 <script>
+let busy = false;
 async function doConfirm() {
+  if (busy) return;
+  busy = true;
   const btn = document.getElementById('btn-confirm');
   btn.disabled = true; btn.textContent = 'Memproses...';
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 20000);
   try {
     const r = await fetch('/api/notify-wa', { method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ action:'confirm_selow', id:'${id}', token:'${token}' }) });
-    const d = await r.json();
+      body: JSON.stringify({ action:'confirm_selow', id:'${id}', token:'${token}' }), signal: ctrl.signal });
+    let d;
+    try { d = await r.json(); } catch (_) { d = { ok:false, error:'Server lagi lambat atau gangguan (HTTP ' + r.status + '), coba lagi sebentar.' }; }
+    busy = false;
     if (d.ok) { btn.textContent = '✅ Transfer Dikonfirmasi!'; document.getElementById('note').textContent = 'Kamu bisa tutup halaman ini.'; }
     else { btn.disabled = false; btn.textContent = '✅ Konfirmasi Sudah Transfer'; alert(d.error || 'Gagal'); }
-  } catch(e) { btn.disabled = false; btn.textContent = '✅ Konfirmasi Sudah Transfer'; alert('Error: ' + e.message); }
+  } catch(e) { busy = false; btn.disabled = false; btn.textContent = '✅ Konfirmasi Sudah Transfer'; alert(e.name === 'AbortError' ? 'Server tidak merespons, coba lagi sebentar.' : 'Koneksi gagal: ' + e.message); }
+  finally { clearTimeout(t); }
 }
 </script></body></html>`);
     }
@@ -309,13 +379,17 @@ async function doConfirm() {
       return res.status(400).send(htmlPage('⚠️', 'Link Tidak Valid', 'Action tidak dikenali.', '#ef4444'));
     }
 
-    const { data: rows, error } = await sb.from('topup_requests')
+    const { data: rows, error } = await sbSafe.from('topup_requests')
       .select('*, products(name)')
       .eq('id', id)
       .eq('approve_token', token)
-      .single();
+      .maybeSingle();
 
-    if (error || !rows) {
+    if (error) {
+      res.setHeader('Content-Type', 'text/html');
+      return res.status(503).send(htmlPage('⏳', 'Server Lagi Gangguan', DB_DOWN_MSG + ' Muat ulang halaman ini sebentar lagi.', '#f59e0b'));
+    }
+    if (!rows) {
       res.setHeader('Content-Type', 'text/html');
       return res.status(404).send(htmlPage('🔗', 'Link Tidak Valid', 'Request tidak ditemukan atau token salah.', '#ef4444'));
     }
@@ -687,19 +761,29 @@ Field tidak ditemukan = null.` }
   // ── approve_topup: eksekusi approve / reject ──
   if (action === 'approve_topup') {
     const { id, token, nominal_disetujui, catatan, reject } = body;
-    if (!id || !token) return res.status(400).json({ error: 'id dan token diperlukan' });
+    if (!id || !token) return res.status(400).json({ ok: false, error: 'id dan token diperlukan' });
 
-    // Cek request
-    const { data: req_data, error: fetchErr } = await sb.from('topup_requests')
+    const statusLabel = st => ({ approved: 'di-approve', rejected: 'ditolak' }[st] || st);
+    const newStatus = reject ? 'rejected' : 'approved';
+    // Kalau request sudah tidak pending: sama dengan yang diminta = sukses (klik ulang), beda = tolak
+    const respondAlready = (st, extra = {}) => st === newStatus
+      ? res.json({ ok: true, already: true, status: st, message: `Request ini sudah ${statusLabel(st)} sebelumnya.`, ...extra })
+      : res.status(409).json({ ok: false, status: st, error: `Request ini sudah ${statusLabel(st)} sebelumnya.` });
+
+    // Cek request — bedakan "tidak ditemukan / token salah" dengan koneksi database gangguan
+    const { data: req_data, error: fetchErr } = await sbSafe.from('topup_requests')
       .select('*, products(name)')
       .eq('id', id)
       .eq('approve_token', token)
-      .single();
+      .maybeSingle();
 
-    if (fetchErr || !req_data) return res.status(404).json({ error: 'Request tidak ditemukan atau token salah' });
-    if (req_data.status !== 'pending') return res.status(400).json({ error: `Request sudah ${req_data.status}` });
+    if (fetchErr) {
+      console.error('[approve_topup] gagal baca request:', fetchErr.message || fetchErr);
+      return res.status(503).json({ ok: false, error: DB_DOWN_MSG });
+    }
+    if (!req_data) return res.status(404).json({ ok: false, error: 'Request tidak ditemukan atau token salah' });
+    if (req_data.status !== 'pending') return respondAlready(req_data.status);
 
-    const newStatus = reject ? 'rejected' : 'approved';
     const updatePayload = {
       status: newStatus,
       catatan: catatan || null,
@@ -709,22 +793,43 @@ Field tidak ditemukan = null.` }
       updatePayload.nominal_disetujui = Number(nominal_disetujui);
     }
 
-    const { error: updErr } = await sb.from('topup_requests')
+    // Update status hanya kalau masih pending → klik dobel / retry tidak diproses dua kali
+    const { data: updRows, error: updErr } = await sbSafe.from('topup_requests')
       .update(updatePayload)
-      .eq('id', id);
+      .eq('id', id)
+      .eq('status', 'pending')
+      .select('id');
 
-    if (updErr) return res.status(500).json({ error: updErr.message });
+    if (updErr || !updRows?.length) {
+      if (updErr) console.error('[approve_topup] gagal update status:', updErr.message || updErr);
+      // Cek status terbaru: update bisa saja sudah masuk walau balasannya gagal
+      const { data: cur, error: curErr } = await sbSafe.from('topup_requests').select('status').eq('id', id).maybeSingle();
+      if (curErr || !cur || cur.status === 'pending') {
+        return res.status(503).json({ ok: false, error: DB_DOWN_MSG });
+      }
+      if (updErr && cur.status === newStatus) {
+        // Status tersimpan tapi tidak pasti oleh klik ini → jangan proses saldo/WA lagi (cegah dobel)
+        return respondAlready(cur.status, { warn: 'Status sudah tersimpan, tapi koneksi sempat putus. Cek saldo akun iklan dan WA ke advertiser secara manual.' });
+      }
+      return respondAlready(cur.status);
+    }
+
+    const warnings = [];
 
     // Helper tanggal WIB untuk log
     const todayWIBLog = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
     // Update saldo akun iklan saat approve (kurangi nominal_disetujui)
     if (!reject && nominal_disetujui && req_data.topup_ad_account_id) {
+      let saldoUpdated = false;
       try {
-        const { data: acct } = await sb.from('topup_ad_accounts').select('saldo_saat_ini').eq('id', req_data.topup_ad_account_id).single();
+        const { data: acct, error: e1 } = await sbSafe.from('topup_ad_accounts').select('saldo_saat_ini').eq('id', req_data.topup_ad_account_id).maybeSingle();
+        if (e1) throw e1;
         const newSaldo = Math.max(0, (Number(acct?.saldo_saat_ini) || 0) - Number(nominal_disetujui));
-        await sb.from('topup_ad_accounts').update({ saldo_saat_ini: newSaldo, updated_at: new Date().toISOString() }).eq('id', req_data.topup_ad_account_id);
-        await sb.from('topup_ad_account_logs').insert({
+        const { error: e2 } = await sbSafe.from('topup_ad_accounts').update({ saldo_saat_ini: newSaldo, updated_at: new Date().toISOString() }).eq('id', req_data.topup_ad_account_id);
+        if (e2) throw e2;
+        saldoUpdated = true;
+        const { error: e3 } = await sbSafe.from('topup_ad_account_logs').insert({
           ad_account_id: req_data.topup_ad_account_id,
           type: 'topup',
           amount: -Number(nominal_disetujui),
@@ -732,24 +837,35 @@ Field tidak ditemukan = null.` }
           catatan: 'Top up disetujui',
           tanggal: todayWIBLog
         });
-      } catch (_) {}
+        if (e3) throw e3;
+      } catch (err) {
+        console.error('[approve_topup] saldo:', err?.message || err);
+        warnings.push(saldoUpdated
+          ? 'Saldo akun iklan sudah dipotong, tapi catatan log saldo gagal tersimpan.'
+          : 'Saldo akun iklan belum terpotong (koneksi database gangguan), cek dan sesuaikan manual.');
+      }
     }
 
     // Reverse saldo saat ditolak (batalkan spend yang sudah direcord saat submit)
     if (reject && req_data.topup_ad_account_id) {
+      let saldoUpdated = false;
       try {
-        const { data: spendLog } = await sb.from('topup_ad_account_logs')
+        const { data: spendLog, error: e0 } = await sbSafe.from('topup_ad_account_logs')
           .select('amount')
           .eq('request_id', req_data.id)
           .eq('type', 'spend')
           .limit(1)
           .maybeSingle();
+        if (e0) throw e0;
 
         if (spendLog?.amount > 0) {
-          const { data: acct } = await sb.from('topup_ad_accounts').select('saldo_saat_ini').eq('id', req_data.topup_ad_account_id).single();
+          const { data: acct, error: e1 } = await sbSafe.from('topup_ad_accounts').select('saldo_saat_ini').eq('id', req_data.topup_ad_account_id).maybeSingle();
+          if (e1) throw e1;
           const newSaldo = Math.max(0, (Number(acct?.saldo_saat_ini) || 0) - spendLog.amount);
-          await sb.from('topup_ad_accounts').update({ saldo_saat_ini: newSaldo, updated_at: new Date().toISOString() }).eq('id', req_data.topup_ad_account_id);
-          await sb.from('topup_ad_account_logs').insert({
+          const { error: e2 } = await sbSafe.from('topup_ad_accounts').update({ saldo_saat_ini: newSaldo, updated_at: new Date().toISOString() }).eq('id', req_data.topup_ad_account_id);
+          if (e2) throw e2;
+          saldoUpdated = true;
+          const { error: e3 } = await sbSafe.from('topup_ad_account_logs').insert({
             ad_account_id: req_data.topup_ad_account_id,
             type: 'spend_reversed',
             amount: -spendLog.amount,
@@ -757,18 +873,28 @@ Field tidak ditemukan = null.` }
             catatan: 'Request ditolak — spend di-reverse',
             tanggal: todayWIBLog
           });
+          if (e3) throw e3;
         }
-      } catch (_) {}
+      } catch (err) {
+        console.error('[approve_topup] reverse saldo:', err?.message || err);
+        warnings.push(saldoUpdated
+          ? 'Saldo sudah dikembalikan, tapi catatan log saldo gagal tersimpan.'
+          : 'Spend di saldo akun iklan belum dikembalikan (koneksi database gangguan), cek manual.');
+      }
     }
 
     // ── Kirim WA advertiser + finance PARALLEL (cegah Vercel 10s timeout) ──
     // Fetch shared data dulu (1 query fonnte_token, 1 query wa_target — parallel)
-    const [{ data: userCfg }, { data: adminCfg }, { data: gs }] = await Promise.all([
-      sb.from('app_config').select('wa_target').eq('user_id', req_data.user_id).maybeSingle(),
-      sb.from('app_config').select('fonnte_token').not('fonnte_token', 'is', null).neq('fonnte_token', '').limit(1).maybeSingle(),
-      sb.from('global_settings').select('topup_wa_targets, selow_wa_group').eq('id', '00000000-0000-0000-0000-000000000001').maybeSingle()
+    const [{ data: userCfg, error: cfgErr1 }, { data: adminCfg, error: cfgErr2 }, { data: gs, error: cfgErr3 }] = await Promise.all([
+      sbSafe.from('app_config').select('wa_target').eq('user_id', req_data.user_id).maybeSingle(),
+      sbSafe.from('app_config').select('fonnte_token').not('fonnte_token', 'is', null).neq('fonnte_token', '').limit(1).maybeSingle(),
+      sbSafe.from('global_settings').select('topup_wa_targets, selow_wa_group').eq('id', '00000000-0000-0000-0000-000000000001').maybeSingle()
     ]);
     const fonnteToken = adminCfg?.fonnte_token || process.env.FONNTE_TOKEN;
+    if (cfgErr1 || cfgErr2 || cfgErr3) {
+      console.error('[approve_topup] baca config WA:', (cfgErr1 || cfgErr2 || cfgErr3)?.message);
+      warnings.push('Sebagian WA notifikasi mungkin tidak terkirim (koneksi database gangguan).');
+    }
 
     const waJobs = [];
 
@@ -806,7 +932,10 @@ Field tidak ditemukan = null.` }
             headers: { 'Authorization': fonnteToken, 'Content-Type': 'application/json' },
             body: JSON.stringify({ target, message: pesan, countryCode: '62' })
           });
-        } catch (_) {}
+        } catch (err) {
+          console.error('[approve_topup] WA advertiser:', err?.message || err);
+          warnings.push('WA ke advertiser gagal terkirim.');
+        }
       })());
     }
 
@@ -822,9 +951,9 @@ Field tidak ditemukan = null.` }
           let cardLabel = '';
           let cardNomor = '';
           if (req_data.topup_ad_account_id) {
-            const { data: acc } = await sb.from('topup_ad_accounts').select('linebank_card_id').eq('id', req_data.topup_ad_account_id).single();
+            const { data: acc } = await sbSafe.from('topup_ad_accounts').select('linebank_card_id').eq('id', req_data.topup_ad_account_id).maybeSingle();
             if (acc?.linebank_card_id) {
-              const { data: card } = await sb.from('linebank_cards').select('label, nomor_kartu').eq('id', acc.linebank_card_id).single();
+              const { data: card } = await sbSafe.from('linebank_cards').select('label, nomor_kartu').eq('id', acc.linebank_card_id).maybeSingle();
               if (card) { cardLabel = card.label || ''; cardNomor = card.nomor_kartu ? '····' + card.nomor_kartu.replace(/\s/g,'').slice(-4) : ''; }
             }
           }
@@ -858,16 +987,23 @@ Field tidak ditemukan = null.` }
                 headers: { 'Authorization': fonnteToken, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ target, message: pesanFinance })
               });
-            } catch (_) {}
+            } catch (err) {
+              console.error('[approve_topup] WA finance:', err?.message || err);
+              warnings.push('WA ke grup finance gagal terkirim.');
+            }
           }));
-        } catch (_) {}
+        } catch (err) {
+          console.error('[approve_topup] WA finance:', err?.message || err);
+          warnings.push('WA ke grup finance gagal terkirim.');
+        }
       })());
     }
 
     // Jalankan semua WA jobs parallel
     await Promise.all(waJobs);
 
-    return res.json({ ok: true, status: newStatus });
+    const warn = warnings.length ? [...new Set(warnings)].join(' ') : null;
+    return res.json({ ok: true, status: newStatus, warn });
   }
 
   // notify_selow_transfer removed — WA ke finance sekarang dikirim otomatis saat approve
@@ -877,21 +1013,28 @@ Field tidak ditemukan = null.` }
     const { id, token } = body;
     if (!id || !token) return res.status(400).json({ error: 'id dan token diperlukan' });
 
-    const { data: req_data } = await sb.from('topup_requests')
-      .select('*, extracted_data, approve_token').eq('id', id).eq('approve_token', token).single();
+    const { data: req_data, error: selErr } = await sbSafe.from('topup_requests')
+      .select('*, extracted_data, approve_token').eq('id', id).eq('approve_token', token).maybeSingle();
+    if (selErr) {
+      console.error('[confirm_selow] gagal baca request:', selErr.message || selErr);
+      return res.status(503).json({ ok: false, error: DB_DOWN_MSG });
+    }
     if (!req_data) return res.status(404).json({ error: 'Request tidak ditemukan atau token salah' });
     if (req_data.finance_acc) return res.json({ ok: true, already: true });
 
     // Set finance_acc + transfer_confirmed (backward compat)
     const newExt = { ...(req_data.extracted_data || {}), transfer_confirmed: true, transfer_confirmed_at: new Date().toISOString() };
-    const { error } = await sb.from('topup_requests').update({
+    const { error } = await sbSafe.from('topup_requests').update({
       extracted_data: newExt,
       finance_acc: true,
       finance_acc_at: new Date().toISOString(),
       finance_acc_by: 'via link',
       updated_at: new Date().toISOString()
     }).eq('id', id);
-    if (error) return res.status(500).json({ error: error.message });
+    if (error) {
+      console.error('[confirm_selow] gagal update:', error.message || error);
+      return res.status(503).json({ ok: false, error: DB_DOWN_MSG });
+    }
 
     // Kirim notif WA ke advertiser
     try {
